@@ -1,0 +1,59 @@
+"use client";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { io, type Socket } from "socket.io-client";
+import { useAuth } from "./AuthProvider";
+
+const Ctx = createContext<{ socket: Socket | null; online: Set<string> }>({ socket: null, online: new Set() });
+
+export function RealtimeProvider({ children }: { children: React.ReactNode }) {
+  const { user, logout } = useAuth();
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [online, setOnline] = useState<Set<string>>(new Set());
+  const logoutRef = useRef(logout);
+  logoutRef.current = logout;
+
+  useEffect(() => {
+    if (!user) return;
+    const url = process.env.NEXT_PUBLIC_SOCKET_URL || "http://localhost:4000";
+    const s = io(url, { withCredentials: true, transports: ["websocket", "polling"] });
+    s.on("presence", ({ userId, online: on }: { userId: string; online: boolean }) => {
+      setOnline((prev) => {
+        const next = new Set(prev);
+        if (on) next.add(userId); else next.delete(userId);
+        return next;
+      });
+    });
+    s.on("session:revoked", () => logoutRef.current());
+    setSocket(s);
+    return () => { s.disconnect(); setSocket(null); };
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return <Ctx.Provider value={{ socket, online }}>{children}</Ctx.Provider>;
+}
+
+export const useRealtime = () => useContext(Ctx);
+
+/** Subscribe to a socket event for the lifetime of the component. */
+export function useSocketEvent<T = unknown>(event: string, handler: (data: T) => void) {
+  const { socket } = useRealtime();
+  const ref = useRef(handler);
+  ref.current = handler;
+  useEffect(() => {
+    if (!socket) return;
+    const fn = (d: T) => ref.current(d);
+    socket.on(event, fn);
+    return () => { socket.off(event, fn); };
+  }, [socket, event]);
+}
+
+/** Join a project room so task/time/activity updates stream in. */
+export function useProjectRoom(projectId: string | null | undefined) {
+  const { socket } = useRealtime();
+  useEffect(() => {
+    if (!socket || !projectId) return;
+    const join = () => socket.emit("project:join", projectId);
+    join();
+    socket.on("connect", join);
+    return () => { socket.off("connect", join); socket.emit("project:leave", projectId); };
+  }, [socket, projectId]);
+}

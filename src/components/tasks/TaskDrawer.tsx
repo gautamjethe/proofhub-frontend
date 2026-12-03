@@ -1,0 +1,287 @@
+"use client";
+import clsx from "clsx";
+import { useEffect, useState } from "react";
+import { Circle, CircleCheck, Clock, Plus, Tag, Trash2, UserPlus, X } from "lucide-react";
+import { api } from "@/lib/api";
+import { useApi } from "@/lib/useApi";
+import { formatMinutes, isOverdue, relTime, shortDate } from "@/lib/format";
+import { Drawer, ConfirmDialog } from "@/components/ui/Modal";
+import { Avatar } from "@/components/ui/Avatar";
+import { Button, IconButton } from "@/components/ui/Button";
+import { PageLoader, ErrorState, Tabs } from "@/components/ui/misc";
+import { Popover } from "@/components/ui/Popover";
+import { UserPicker } from "@/components/ui/UserPicker";
+import { useToast } from "@/components/providers/ToastProvider";
+import { useUI } from "@/components/providers/UIProvider";
+import type { Comment, Label, ProjectDetail, Stage, Task, TaskDetail } from "@/lib/types";
+
+type Resp = { task: TaskDetail; subtasks: Task[]; comments: Comment[]; activity: { id: string; summary: string; created_at: string; full_name: string; avatar_color: string | null }[] };
+const LABEL_COLORS = ["#ef4444", "#f59e0b", "#10b981", "#0ea5e9", "#6366f1", "#ec4899", "#64748b"];
+
+export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { taskId: string; onClose: () => void; onChange: () => void; onOpenTask: (id: string) => void }) {
+  const toast = useToast();
+  const { openAddTime } = useUI();
+  const { data, error, loading, reload, setData } = useApi<Resp>(`/tasks/${taskId}`);
+  const projectId = data?.task.project_id;
+  const project = useApi<{ project: ProjectDetail; stages: Stage[] }>(projectId ? `/projects/${projectId}` : null);
+  const [tab, setTab] = useState<"comments" | "activity">("comments");
+  const [title, setTitle] = useState("");
+  const [desc, setDesc] = useState("");
+  const [progress, setProgress] = useState(0);
+  const [comment, setComment] = useState("");
+  const [subtask, setSubtask] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    if (!data) return;
+    setTitle(data.task.title);
+    setDesc(data.task.description || "");
+    setProgress(data.task.progress);
+  }, [data]);
+
+  if (loading && !data) return <Drawer onClose={onClose}><PageLoader /></Drawer>;
+  if (error || !data) return <Drawer onClose={onClose}><ErrorState error={error || new Error("Task not found")} /></Drawer>;
+
+  const t = data.task;
+  const canEdit = t.can_edit;
+  const stages = project.data?.stages || [];
+  const members = project.data?.project.members || [];
+
+  const patch = async (body: Record<string, unknown>) => {
+    try {
+      await api.patch(`/tasks/${t.id}`, body);
+      await reload();
+      onChange();
+    } catch (e) {
+      toast.error(e);
+      reload();
+    }
+  };
+
+  const addSubtask = async () => {
+    if (!subtask.trim()) return;
+    try {
+      await api.post(`/projects/${t.project_id}/tasks`, { title: subtask.trim(), parent_id: t.id });
+      setSubtask("");
+      reload();
+      onChange();
+    } catch (e) { toast.error(e); }
+  };
+
+  const toggleSub = async (s: Task) => {
+    setData((d) => d && { ...d, subtasks: d.subtasks.map((x) => (x.id === s.id ? { ...x, completed: !s.completed } : x)) });
+    try { await api.patch(`/tasks/${s.id}`, { completed: !s.completed }); reload(); onChange(); } catch (e) { toast.error(e); reload(); }
+  };
+
+  const postComment = async () => {
+    if (!comment.trim()) return;
+    try {
+      const { comment: c } = await api.post<{ comment: Comment }>(`/tasks/${t.id}/comments`, { body: comment.trim() });
+      setData((d) => d && { ...d, comments: [...d.comments, c] });
+      setComment("");
+    } catch (e) { toast.error(e); }
+  };
+
+  const remove = async () => {
+    try {
+      await api.del(`/tasks/${t.id}`);
+      toast.success("Task deleted");
+      onChange();
+      onClose();
+    } catch (e) { toast.error(e); }
+  };
+
+  const setLabels = (labels: Label[]) => patch({ labels });
+
+  return (
+    <Drawer onClose={onClose}>
+      {/* Header */}
+      <div className="flex min-w-0 items-center gap-2 border-b border-border px-4 py-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] text-xs text-muted max-md:px-3">
+        <span className="size-2.5 rounded-sm" style={{ background: t.project_color || "#6366f1" }} />
+        <span className="truncate max-sm:hidden">{t.project_title}</span>
+        <span className="max-sm:hidden">/</span>
+        <span className="truncate">{t.tasklist_name}</span>
+        {t.parent_id && (<><span>/</span><button className="text-primary hover:underline" onClick={() => onOpenTask(t.parent_id!)}>Parent task</button></>)}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <Button size="sm" variant="outline" onClick={() => openAddTime({ projectId: t.project_id, taskId: t.id, onSaved: reload })}>
+            <Clock className="size-3.5" /><span className="max-sm:hidden">Log time</span>
+          </Button>
+          {(t.can_manage || canEdit) && <IconButton label="Delete task" onClick={() => setConfirmDelete(true)}><Trash2 className="size-4" /></IconButton>}
+          <IconButton label="Close" onClick={onClose}><X className="size-4" /></IconButton>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto">
+        <div className="px-6 pt-5 max-md:px-4 max-md:pt-4">
+          <div className="flex items-start gap-3">
+            <button disabled={!canEdit} onClick={() => patch({ completed: !t.completed })} className="mt-1 text-muted hover:text-green-600 disabled:cursor-not-allowed" aria-label={t.completed ? "Mark incomplete" : "Mark complete"}>
+              {t.completed ? <CircleCheck className="size-6 text-green-600" /> : <Circle className="size-6" />}
+            </button>
+            <textarea
+              value={title}
+              disabled={!canEdit}
+              rows={1}
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={() => title.trim() && title !== t.title && patch({ title: title.trim() })}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); (e.target as HTMLTextAreaElement).blur(); } }}
+              className={clsx("field-sizing-content w-full resize-none bg-transparent text-xl font-semibold outline-none", t.completed && "text-muted line-through")}
+            />
+          </div>
+
+          {/* Properties */}
+          <dl className="mt-5 grid grid-cols-[110px_minmax(0,1fr)] items-center gap-x-4 max-sm:grid-cols-[88px_minmax(0,1fr)] max-sm:gap-x-3 gap-y-3 text-[13px]">
+            <dt className="text-muted">Stage</dt>
+            <dd>
+              <select disabled={!canEdit} value={t.stage_id || ""} onChange={(e) => patch({ stage_id: e.target.value || null })}
+                className="h-7 rounded-md px-2 text-xs font-semibold text-white outline-none disabled:opacity-80" style={{ background: t.stage_color || "#475569" }}>
+                {stages.map((s) => <option key={s.id} value={s.id} className="bg-surface text-text">{s.name}</option>)}
+              </select>
+            </dd>
+
+            <dt className="text-muted">Progress</dt>
+            <dd className="flex items-center gap-3">
+              <input type="range" min={0} max={100} step={5} value={progress} disabled={!canEdit}
+                onChange={(e) => setProgress(Number(e.target.value))}
+                onPointerUp={() => progress !== t.progress && patch({ progress })}
+                onKeyUp={() => progress !== t.progress && patch({ progress })}
+                className="w-56 max-w-full accent-[var(--success)]" aria-label="Progress" />
+              <span className="w-10 text-right font-semibold tabular-nums">{progress}%</span>
+            </dd>
+
+            <dt className="text-muted">Assignees</dt>
+            <dd className="flex flex-wrap items-center gap-1.5">
+              {t.assignees.map((a) => (
+                <span key={a.id} className="inline-flex items-center gap-1.5 rounded-full bg-surface-3 py-0.5 pl-0.5 pr-2 text-xs">
+                  <Avatar user={a} size="xs" />{a.full_name}
+                </span>
+              ))}
+              {t.can_manage && (
+                <Popover className="w-72 p-2" trigger={({ toggle }) => (
+                  <button onClick={toggle} className="inline-flex h-6 items-center gap-1 rounded-full border border-dashed border-border-strong px-2 text-xs text-muted hover:text-text"><UserPlus className="size-3" />Assign</button>
+                )}>
+                  <UserPicker users={members} value={t.assignees.map((a) => a.id)} onChange={(ids) => patch({ assignee_ids: ids })} max={220} />
+                </Popover>
+              )}
+              {!t.assignees.length && !t.can_manage && <span className="text-subtle">Unassigned</span>}
+            </dd>
+
+            <dt className="text-muted">Dates</dt>
+            <dd className="flex items-center gap-2 max-sm:flex-col max-sm:items-stretch max-sm:gap-1">
+              <input type="date" disabled={!canEdit} className="input h-7 w-36 max-sm:w-full" value={t.start_date || ""} onChange={(e) => patch({ start_date: e.target.value || null })} aria-label="Start date" />
+              <span className="text-subtle max-sm:hidden">→</span>
+              <input type="date" disabled={!canEdit} className={clsx("input h-7 w-36 max-sm:w-full", isOverdue(t.due_date, t.completed) && "border-red-400 text-danger")} value={t.due_date || ""} onChange={(e) => patch({ due_date: e.target.value || null })} aria-label="Due date" />
+            </dd>
+
+            <dt className="text-muted">Labels</dt>
+            <dd className="flex flex-wrap items-center gap-1.5">
+              {t.labels.map((l, i) => (
+                <span key={i} className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-white" style={{ background: l.color }}>
+                  {l.name}
+                  {canEdit && <button onClick={() => setLabels(t.labels.filter((_, j) => j !== i))} aria-label={`Remove ${l.name}`}><X className="size-3" /></button>}
+                </span>
+              ))}
+              {canEdit && <LabelAdder onAdd={(l) => setLabels([...t.labels, l])} />}
+            </dd>
+
+            <dt className="text-muted">Time logged</dt>
+            <dd>{formatMinutes(t.logged_minutes)}</dd>
+
+            <dt className="text-muted">Created</dt>
+            <dd className="text-muted">{t.creator?.full_name || "—"} · {shortDate(t.created_at)}</dd>
+          </dl>
+
+          {/* Description */}
+          <div className="mt-6">
+            <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted">Description</div>
+            <textarea value={desc} disabled={!canEdit} onChange={(e) => setDesc(e.target.value)} onBlur={() => desc !== (t.description || "") && patch({ description: desc || null })}
+              placeholder={canEdit ? "Add more details…" : "No description"} rows={4} className="input min-h-24" />
+          </div>
+
+          {/* Subtasks */}
+          {!t.parent_id && (
+            <div className="mt-6">
+              <div className="mb-1.5 flex items-center text-xs font-semibold uppercase tracking-wide text-muted">
+                Subtasks <span className="ml-1.5 font-normal normal-case">{data.subtasks.filter((s) => s.completed).length}/{data.subtasks.length}</span>
+              </div>
+              <div className="rounded-md border border-border">
+                {data.subtasks.map((s) => (
+                  <div key={s.id} className="flex items-center gap-2 border-b border-border px-2.5 py-1.5 last:border-0">
+                    <button onClick={() => toggleSub(s)} aria-label="Toggle subtask">{s.completed ? <CircleCheck className="size-4 text-green-600" /> : <Circle className="size-4 text-muted" />}</button>
+                    <button onClick={() => onOpenTask(s.id)} className={clsx("flex-1 text-left hover:text-primary", s.completed && "text-muted line-through")}>{s.title}</button>
+                    {s.assignees.slice(0, 2).map((a) => <Avatar key={a.id} user={a} size="xs" />)}
+                  </div>
+                ))}
+                <div className="flex items-center gap-2 px-2.5 py-1">
+                  <Plus className="size-4 text-subtle" />
+                  <input value={subtask} onChange={(e) => setSubtask(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addSubtask()}
+                    placeholder="Add a subtask and press Enter" className="h-7 flex-1 bg-transparent outline-none" />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Comments / activity */}
+          <div className="mt-6 border-b border-border">
+            <Tabs value={tab} onChange={setTab} tabs={[{ value: "comments", label: `Comments (${data.comments.length})` }, { value: "activity", label: "Activity" }]} />
+          </div>
+        </div>
+        <div className="px-6 py-4 max-md:px-4 max-md:pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {tab === "comments" ? (
+            <div className="space-y-4">
+              {data.comments.map((c) => (
+                <div key={c.id} className="flex gap-2.5">
+                  <Avatar user={c} size="md" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs"><span className="font-semibold">{c.full_name}</span> <span className="text-subtle">· {relTime(c.created_at)}</span></div>
+                    <div className="mt-0.5 whitespace-pre-wrap break-words">{c.body}</div>
+                  </div>
+                </div>
+              ))}
+              <div className="flex gap-2">
+                <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2} placeholder="Write a comment… (⌘+Enter to send)"
+                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) postComment(); }} className="input" />
+                <Button onClick={postComment} disabled={!comment.trim()}>Send</Button>
+              </div>
+            </div>
+          ) : (
+            <ul className="space-y-2.5">
+              {data.activity.map((a) => (
+                <li key={a.id} className="flex items-center gap-2 text-[13px]">
+                  <Avatar user={a} size="xs" />
+                  <span><span className="font-medium">{a.full_name}</span> <span className="text-muted">{a.summary}</span></span>
+                  <span className="ml-auto text-xs text-subtle">{relTime(a.created_at)}</span>
+                </li>
+              ))}
+              {!data.activity.length && <li className="text-subtle">No activity yet</li>}
+            </ul>
+          )}
+        </div>
+      </div>
+      {confirmDelete && (
+        <ConfirmDialog title="Delete task?" body={<>“{t.title}” and its subtasks will be permanently deleted.</>} onClose={() => setConfirmDelete(false)} onConfirm={remove} />
+      )}
+    </Drawer>
+  );
+}
+
+function LabelAdder({ onAdd }: { onAdd: (l: Label) => void }) {
+  const [name, setName] = useState("");
+  const [color, setColor] = useState(LABEL_COLORS[0]);
+  return (
+    <Popover className="w-56 p-2.5" trigger={({ toggle }) => (
+      <button onClick={toggle} className="inline-flex h-5 items-center gap-1 rounded border border-dashed border-border-strong px-1.5 text-[11px] text-muted hover:text-text"><Tag className="size-3" />Add</button>
+    )}>
+      {(close) => (
+        <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onAdd({ name: name.trim(), color }); setName(""); close(); } }} className="space-y-2">
+          <input className="input" autoFocus placeholder="Label name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} />
+          <div className="flex gap-1.5">
+            {LABEL_COLORS.map((c) => (
+              <button type="button" key={c} onClick={() => setColor(c)} className={clsx("size-5 rounded-full", color === c && "ring-2 ring-offset-2 ring-offset-surface")} style={{ background: c, ["--tw-ring-color" as string]: c }} aria-label={c} />
+            ))}
+          </div>
+          <Button type="submit" size="sm" className="w-full">Add label</Button>
+        </form>
+      )}
+    </Popover>
+  );
+}

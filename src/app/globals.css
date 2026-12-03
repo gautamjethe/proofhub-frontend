@@ -1,26 +1,132 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #f8f9fb;
+  --surface-3: #eef0f4;
+  --border: #e3e6eb;
+  --border-strong: #cfd4dc;
+  --text: #1f2430;
+  --muted: #6b7280;
+  --subtle: #9aa1ad;
+  --primary: #2f6fec;
+  --primary-hover: #245cd0;
+  --primary-soft: #e8f0fe;
+  --accent: #c026d3;
+  --rail: #1d2026;
+  --rail-text: #aab0bb;
+  --rail-active: #2f6fec;
+  --success: #16a34a;
+  --warning: #d97706;
+  --danger: #dc2626;
+  --announce: #fbf7c2;
+  --ring: rgba(47, 111, 236, 0.35);
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --grid: #eceef2;
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #121418;
+  --surface: #1a1d23;
+  --surface-2: #20242b;
+  --surface-3: #272c34;
+  --border: #2d323b;
+  --border-strong: #3b414c;
+  --text: #e6e8ec;
+  --muted: #9aa1ad;
+  --subtle: #6b7280;
+  --primary: #4c84f5;
+  --primary-hover: #6596f7;
+  --primary-soft: #1d2a45;
+  --rail: #0d0f12;
+  --rail-text: #8b919c;
+  --announce: #3a3720;
+  --ring: rgba(76, 132, 245, 0.45);
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --grid: #2a2f37;
+  color-scheme: dark;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-soft: var(--primary-soft);
+  --color-accent: var(--accent);
+  --color-rail: var(--rail);
+  --color-rail-text: var(--rail-text);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-announce: var(--announce);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
+html, body { height: 100%; }
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+*:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+/* Thin scrollbars for dense layouts */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes slide-in-right { from { transform: translateX(24px); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes pop-in { from { transform: scale(.97); opacity: 0 } to { transform: none; opacity: 1 } }
+.anim-fade { animation: fade-in .12s ease-out; }
+.anim-drawer { animation: slide-in-right .16s ease-out; }
+.anim-pop { animation: pop-in .12s ease-out; }
+
+@layer components {
+  .input {
+    @apply h-8 w-full rounded-md border border-border bg-surface px-2.5 text-[13px] text-text placeholder:text-subtle outline-none transition focus:border-primary focus:ring-2 focus:ring-[var(--ring)] disabled:opacity-60;
+  }
+  textarea.input { @apply h-auto py-2; }
+  .label { @apply mb-1 block text-xs font-medium text-muted; }
+  .card { @apply rounded-lg border border-border bg-surface; }
+  .th { @apply h-8 border-b border-border px-2 text-left text-[11px] font-medium uppercase tracking-wide text-muted; }
+  .td { @apply h-9 border-b border-border px-2; }
+}
+
+/* Phones: 16px form text stops iOS zooming into focused fields; bigger tap targets. */
+@media (max-width: 767px) {
+  .input, select.input, textarea.input { font-size: 16px; }
+  .input:not(textarea) { height: 2.25rem; }
+}
+
+@keyframes slide-in-left { from { transform: translateX(-100%) } to { transform: none } }
+@keyframes slide-up { from { transform: translateY(100%) } to { transform: none } }
+.anim-nav { animation: slide-in-left .18s ease-out; }
+@media (max-width: 767px) {
+  .anim-sheet { animation: slide-up .18s ease-out; }
+}
+/* Hide scrollbars on horizontally scrolling tab strips. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}
+.pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+
+/* Touch screens have no hover: always show controls that are otherwise revealed on hover. */
+@media (hover: none) {
+  [class~="group-hover:opacity-100"] { opacity: 1; }
 }
