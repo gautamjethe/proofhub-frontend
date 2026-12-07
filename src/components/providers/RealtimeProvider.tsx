@@ -15,7 +15,20 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!user) return;
     const url = process.env.NEXT_PUBLIC_SOCKET_URL || "http://localhost:4000";
-    const s = io(url, { withCredentials: true, transports: ["websocket", "polling"] });
+    // The API may live on another domain, where the session cookie isn't sent. Fetch a short-lived
+    // socket token through the same-origin /api proxy for every (re)connect instead.
+    const s = io(url, {
+      withCredentials: true,
+      transports: ["websocket", "polling"],
+      auth: (cb) => {
+        fetch("/api/auth/socket-token", { credentials: "include" })
+          .then((r) => (r.ok ? r.json() : {}))
+          .then((d: { token?: string }) => cb(d.token ? { token: d.token } : {}))
+          .catch(() => cb({}));
+      },
+    });
+    // A rejected handshake doesn't retry on its own; try again with a fresh token.
+    s.on("connect_error", () => setTimeout(() => { if (!s.connected) s.connect(); }, 3000));
     s.on("presence", ({ userId, online: on }: { userId: string; online: boolean }) => {
       setOnline((prev) => {
         const next = new Set(prev);
