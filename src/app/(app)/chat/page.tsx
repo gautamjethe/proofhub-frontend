@@ -28,7 +28,7 @@ function ChatInner() {
   const router = useRouter();
   const params = useSearchParams();
   const toast = useToast();
-  const { online } = useRealtime();
+  const { online, presenceReady } = useRealtime();
   const channels = useApi<{ channels: ChatChannel[]; online: string[] }>("/chat/channels");
   const people = useApi<{ users: UserRow[] }>("/users");
   const [active, setActiveState] = useState<string | null>(params.get("c"));
@@ -39,7 +39,8 @@ function ChatInner() {
   const [groupModal, setGroupModal] = useState(params.get("new") === "group");
 
   const initialOnline = useMemo(() => new Set(channels.data?.online || []), [channels.data]);
-  const isOnline = (id: string) => online.has(id) || initialOnline.has(id);
+  // Live presence wins once the socket has its snapshot; the page-load list only fills the gap before that.
+  const isOnline = (id: string) => (presenceReady ? online.has(id) : initialOnline.has(id));
 
   const openDirect = useCallback(async (userId: string) => {
     try {

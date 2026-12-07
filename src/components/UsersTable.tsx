@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { relTime, ROLE_LABEL } from "@/lib/format";
 import { useUser } from "@/components/providers/AuthProvider";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useRealtime } from "@/components/providers/RealtimeProvider";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button, IconButton } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -15,6 +16,8 @@ import { InvitationNotice } from "./InvitationNotice";
 import type { Invitation, UserRow } from "@/lib/types";
 
 export function UsersTable({ users, onChanged, showCompany }: { users: UserRow[]; onChanged: () => void; showCompany?: boolean }) {
+  const { online, presenceReady } = useRealtime();
+  const isOnline = (u: UserRow) => (presenceReady ? online.has(u.id) : !!u.online);
   const me = useUser();
   const toast = useToast();
   const [invitation, setInvitation] = useState<Invitation | null>(null);
@@ -33,12 +36,12 @@ export function UsersTable({ users, onChanged, showCompany }: { users: UserRow[]
         <tbody>
           {users.map((u) => (
             <tr key={u.id} className={clsx("hover:bg-surface-2", !u.is_active && "opacity-60")}>
-              <td className="td"><span className="flex items-center gap-2"><Avatar user={u} size="sm" online={u.online} /><span><span className="font-medium">{u.full_name}</span>{u.title && <span className="ml-1.5 text-xs text-subtle">{u.title}</span>}</span></span></td>
+              <td className="td"><span className="flex items-center gap-2"><Avatar user={u} size="sm" online={isOnline(u)} /><span><span className="font-medium">{u.full_name}</span>{u.title && <span className="ml-1.5 text-xs text-subtle">{u.title}</span>}</span></span></td>
               <td className="td text-muted">{u.email}</td>
               {showCompany && <td className="td">{u.company_name}</td>}
               <td className="td">{u.role === "admin" ? <span className="inline-flex items-center gap-1 text-primary"><ShieldCheck className="size-3.5" />{ROLE_LABEL.admin}</span> : ROLE_LABEL[u.role]}</td>
               <td className="td text-right tabular-nums">{u.project_count ?? "—"}</td>
-              <td className="td text-xs">{u.is_active ? (u.online ? <span className="text-success">Online</span> : <span className="text-muted">{u.last_seen_at ? `Seen ${relTime(u.last_seen_at)} ago` : "Active"}</span>) : <span className="text-danger">Deactivated</span>}</td>
+              <td className="td text-xs">{u.is_active ? (isOnline(u) ? <span className="text-success">Online</span> : <span className="text-muted">{u.last_seen_at ? `Seen ${relTime(u.last_seen_at)} ago` : "Active"}</span>) : <span className="text-danger">Deactivated</span>}</td>
               <td className="td">
                 {u.id !== me.id && (
                   <Popover align="right" trigger={({ toggle }) => <IconButton label={`Actions for ${u.full_name}`} onClick={toggle}><EllipsisVertical className="size-4" /></IconButton>}>

@@ -3,12 +3,14 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { useAuth } from "./AuthProvider";
 
-const Ctx = createContext<{ socket: Socket | null; online: Set<string> }>({ socket: null, online: new Set() });
+/** `online` is authoritative once `presenceReady` is true (the server sent a snapshot on connect). */
+const Ctx = createContext<{ socket: Socket | null; online: Set<string>; presenceReady: boolean }>({ socket: null, online: new Set(), presenceReady: false });
 
 export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [online, setOnline] = useState<Set<string>>(new Set());
+  const [presenceReady, setPresenceReady] = useState(false);
   const logoutRef = useRef(logout);
   logoutRef.current = logout;
 
@@ -29,6 +31,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     });
     // A rejected handshake doesn't retry on its own; try again with a fresh token.
     s.on("connect_error", () => setTimeout(() => { if (!s.connected) s.connect(); }, 3000));
+    s.on("presence:init", (ids: string[]) => { setOnline(new Set(ids)); setPresenceReady(true); });
+    s.on("disconnect", () => setPresenceReady(false));
     s.on("presence", ({ userId, online: on }: { userId: string; online: boolean }) => {
       setOnline((prev) => {
         const next = new Set(prev);
@@ -38,10 +42,10 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     });
     s.on("session:revoked", () => logoutRef.current());
     setSocket(s);
-    return () => { s.disconnect(); setSocket(null); };
+    return () => { s.disconnect(); setSocket(null); setPresenceReady(false); };
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return <Ctx.Provider value={{ socket, online }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ socket, online, presenceReady }}>{children}</Ctx.Provider>;
 }
 
 export const useRealtime = () => useContext(Ctx);
