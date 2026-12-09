@@ -1,7 +1,7 @@
 "use client";
 import clsx from "clsx";
 import { useState } from "react";
-import { EllipsisVertical, KeyRound, ShieldCheck, UserMinus, UserPlus, UserCheck } from "lucide-react";
+import { EllipsisVertical, KeyRound, ShieldCheck, ShieldOff, UserMinus, UserPlus, UserCheck } from "lucide-react";
 import { api } from "@/lib/api";
 import { relTime, ROLE_LABEL } from "@/lib/format";
 import { useUser } from "@/components/providers/AuthProvider";
@@ -27,6 +27,10 @@ export function UsersTable({ users, onChanged, showCompany }: { users: UserRow[]
   const reset = async (u: UserRow) => {
     try { const r = await api.post<{ invitation: Invitation }>(`/users/${u.id}/reset-password`); setInvitation(r.invitation); } catch (e) { toast.error(e); }
   };
+  const reset2fa = async (u: UserRow) => {
+    if (!window.confirm(`Turn off two-factor authentication for ${u.full_name}? They will sign in with their password alone until they set it up again.`)) return;
+    try { await api.post(`/users/${u.id}/reset-2fa`); toast.success(`Two-factor reset for ${u.full_name}`); onChanged(); } catch (e) { toast.error(e); }
+  };
   return (
     <>
       <table className="w-full min-w-[760px] border-collapse">
@@ -36,7 +40,7 @@ export function UsersTable({ users, onChanged, showCompany }: { users: UserRow[]
         <tbody>
           {users.map((u) => (
             <tr key={u.id} className={clsx("hover:bg-surface-2", !u.is_active && "opacity-60")}>
-              <td className="td"><span className="flex items-center gap-2"><Avatar user={u} size="sm" online={isOnline(u)} /><span><span className="font-medium">{u.full_name}</span>{u.title && <span className="ml-1.5 text-xs text-subtle">{u.title}</span>}</span></span></td>
+              <td className="td"><span className="flex items-center gap-2"><Avatar user={u} size="sm" online={isOnline(u)} /><span><span className="font-medium">{u.full_name}</span>{u.two_factor_enabled && <ShieldCheck className="ml-1 inline size-3.5 text-success" aria-label="Two-factor on" />}{u.title && <span className="ml-1.5 text-xs text-subtle">{u.title}</span>}</span></span></td>
               <td className="td text-muted">{u.email}</td>
               {showCompany && <td className="td">{u.company_name}</td>}
               <td className="td">{u.role === "admin" ? <span className="inline-flex items-center gap-1 text-primary"><ShieldCheck className="size-3.5" />{ROLE_LABEL.admin}</span> : ROLE_LABEL[u.role]}</td>
@@ -50,6 +54,7 @@ export function UsersTable({ users, onChanged, showCompany }: { users: UserRow[]
                         ? <MenuItem icon={<ShieldCheck />} onClick={() => { close(); update(u, { role: "admin" }, `${u.full_name} is now an admin`); }}>Make company admin</MenuItem>
                         : <MenuItem icon={<UserMinus />} onClick={() => { close(); update(u, { role: "user" }, `${u.full_name} is now a member`); }}>Change to member</MenuItem>}
                       <MenuItem icon={<KeyRound />} onClick={() => { close(); reset(u); }}>Reset password</MenuItem>
+                      {u.two_factor_enabled && <MenuItem icon={<ShieldOff />} onClick={() => { close(); reset2fa(u); }}>Reset two-factor</MenuItem>}
                       {u.is_active
                         ? <MenuItem icon={<UserMinus />} danger onClick={() => { close(); update(u, { is_active: false }, `${u.full_name} deactivated`); }}>Deactivate</MenuItem>
                         : <MenuItem icon={<UserCheck />} onClick={() => { close(); update(u, { is_active: true }, `${u.full_name} reactivated`); }}>Reactivate</MenuItem>}

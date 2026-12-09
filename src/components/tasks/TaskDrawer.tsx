@@ -11,6 +11,7 @@ import { Button, IconButton } from "@/components/ui/Button";
 import { PageLoader, ErrorState, Tabs } from "@/components/ui/misc";
 import { Popover } from "@/components/ui/Popover";
 import { UserPicker } from "@/components/ui/UserPicker";
+import { TaskFollowers, TaskReminders } from "./TaskWatchers";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useUI } from "@/components/providers/UIProvider";
 import type { Comment, Label, ProjectDetail, Stage, Task, TaskDetail } from "@/lib/types";
@@ -165,12 +166,18 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
               {!t.assignees.length && !t.can_manage && <span className="text-subtle">Unassigned</span>}
             </dd>
 
+            <dt className="text-muted">Followers</dt>
+            <dd><TaskFollowers task={t} members={members} onChange={(f) => setData((d) => d && { ...d, task: { ...d.task, ...f } })} /></dd>
+
             <dt className="text-muted">Dates</dt>
             <dd className="flex items-center gap-2 max-sm:flex-col max-sm:items-stretch max-sm:gap-1">
               <input type="date" disabled={!canEdit} className="input h-7 w-36 max-sm:w-full" value={t.start_date || ""} onChange={(e) => patch({ start_date: e.target.value || null })} aria-label="Start date" />
               <span className="text-subtle max-sm:hidden">→</span>
               <input type="date" disabled={!canEdit} className={clsx("input h-7 w-36 max-sm:w-full", isOverdue(t.due_date, t.completed) && "border-red-400 text-danger")} value={t.due_date || ""} onChange={(e) => patch({ due_date: e.target.value || null })} aria-label="Due date" />
             </dd>
+
+            <dt className="text-muted">Reminders</dt>
+            <dd><TaskReminders task={t} onChange={(reminders) => setData((d) => d && { ...d, task: { ...d.task, reminders } })} /></dd>
 
             <dt className="text-muted">Labels</dt>
             <dd className="flex flex-wrap items-center gap-1.5">

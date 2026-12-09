@@ -14,7 +14,13 @@ export interface SessionUser {
   date_format: string;
   theme: "light" | "dark" | "system";
   must_change_password: boolean;
+  two_factor_enabled: boolean;
+  google_linked: boolean;
+  email_prefs: EmailPrefs;
 }
+
+export type EmailPrefKey = "task_assigned" | "task_activity" | "task_reminder" | "project" | "discussion" | "chat";
+export type EmailPrefs = Record<EmailPrefKey, boolean>;
 
 export interface UserLite {
   id: string;
@@ -30,6 +36,7 @@ export interface UserRow extends UserLite {
   email: string;
   role: Role;
   is_active: number | boolean;
+  two_factor_enabled?: boolean;
   project_count?: number;
   last_seen_at?: string | null;
   created_at?: string;
@@ -93,6 +100,15 @@ export interface ProjectDetail {
   can_manage: boolean;
 }
 
+export interface TaskReminder {
+  id: string;
+  offset_days: number | null;
+  remind_time: string | null;
+  remind_at: string | null;
+  sent_at: string | null;
+  created_at: string;
+}
+
 export interface Label { name: string; color: string }
 
 export interface Task {
@@ -128,6 +144,9 @@ export interface TaskDetail extends Task {
   logged_minutes: number;
   can_edit: boolean;
   can_manage: boolean;
+  followers: UserLite[];
+  following: boolean;
+  reminders: TaskReminder[];
 }
 
 export interface Comment { id: string; body: string; created_at: string; user_id: string; full_name: string; avatar_color: string | null }
