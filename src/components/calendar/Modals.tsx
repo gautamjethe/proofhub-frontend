@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/Button";
 import { Field } from "@/components/ui/misc";
 import { useToast } from "@/components/providers/ToastProvider";
 import type { CalEvent, Milestone } from "@/lib/types";
+import { useUndoDelete } from "@/components/trash/undo";
 
 export function EventModal({ projectId, event, date, canDelete, onClose, onSaved }: { projectId: string; event?: CalEvent; date?: string; canDelete?: boolean; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
+  const undo = useUndoDelete();
   const [f, setF] = useState({ title: event?.title || "", description: event?.description || "", event_date: event?.event_date || date || "", start_time: event?.start_time || "", end_time: event?.end_time || "" });
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -23,7 +25,7 @@ export function EventModal({ projectId, event, date, canDelete, onClose, onSaved
       onSaved(); onClose();
     } catch (err) { toast.error(err); } finally { setSaving(false); }
   };
-  const del = async () => { if (!event) return; try { await api.del(`/events/${event.id}`); onSaved(); onClose(); } catch (err) { toast.error(err); } };
+  const del = async () => { if (!event) return; try { const r = await api.del<{ trash_id?: string }>(`/events/${event.id}`); undo("Event", r.trash_id, onSaved); onSaved(); onClose(); } catch (err) { toast.error(err); } };
   return (
     <Modal title={event ? "Edit event" : "New event"} onClose={onClose}
       footer={<>{event && canDelete && <Button variant="ghost" className="mr-auto text-danger" onClick={del}><Trash2 className="size-3.5" />Delete</Button>}<Button variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" form="event-form" loading={saving}>{event ? "Save" : "Add event"}</Button></>}>
@@ -43,6 +45,7 @@ export function EventModal({ projectId, event, date, canDelete, onClose, onSaved
 
 export function MilestoneModal({ projectId, milestone, date, onClose, onSaved }: { projectId: string; milestone?: Milestone; date?: string; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
+  const undo = useUndoDelete();
   const [f, setF] = useState({ title: milestone?.title || "", description: milestone?.description || "", due_date: milestone?.due_date || date || "" });
   const [saving, setSaving] = useState(false);
   const submit = async (e: React.FormEvent) => {
@@ -54,7 +57,7 @@ export function MilestoneModal({ projectId, milestone, date, onClose, onSaved }:
       onSaved(); onClose();
     } catch (err) { toast.error(err); } finally { setSaving(false); }
   };
-  const del = async () => { if (!milestone) return; try { await api.del(`/milestones/${milestone.id}`); onSaved(); onClose(); } catch (err) { toast.error(err); } };
+  const del = async () => { if (!milestone) return; try { const r = await api.del<{ trash_id?: string }>(`/milestones/${milestone.id}`); undo("Milestone", r.trash_id, onSaved); onSaved(); onClose(); } catch (err) { toast.error(err); } };
   return (
     <Modal title={milestone ? "Edit milestone" : "New milestone"} onClose={onClose}
       footer={<>{milestone && <Button variant="ghost" className="mr-auto text-danger" onClick={del}><Trash2 className="size-3.5" />Delete</Button>}<Button variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" form="ms-form" loading={saving}>{milestone ? "Save" : "Add milestone"}</Button></>}>

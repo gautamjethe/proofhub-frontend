@@ -16,6 +16,7 @@ const DEMO = [
 const ERRORS: Record<string, string> = {
   no_account: "There is no Workhub account for that Google email. Ask your admin to invite you first.",
   google_mismatch: "This account is linked to a different Google account.",
+  ip_blocked: "Sign-in from your network is not allowed by your company. Contact your admin.",
   email_unverified: "Your Google email address is not verified.",
   deactivated: "Your account has been deactivated.",
   suspended: "Your company account is suspended.",

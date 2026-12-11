@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 import {
-  Building2, ChartColumn, CircleHelp, Folder, Globe, House, MessagesSquare, Plus, Search, Users, X,
+  Building2, ChartColumn, CircleHelp, Folder, Gauge, Globe, House, MessagesSquare, Plus, Search, Stamp, Trash2, Users, X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useSocketEvent } from "@/components/providers/RealtimeProvider";
@@ -27,13 +27,20 @@ function RailLink({ href, icon, label, active, badge }: { href: string; icon: Re
 
 export function LeftRail({ onSearch, open, onClose }: { onSearch: () => void; open: boolean; onClose: () => void }) {
   const path = usePathname();
-  const { isOwner, canManage } = useAuth();
+  const { isOwner, canManage, can, isExternal } = useAuth();
   const inChat = path.startsWith("/chat");
-  const chat = useApi<{ unread: number }>("/chat/unread");
+  const hasChat = can("chat.use");
+  const chat = useApi<{ unread: number }>(hasChat ? "/chat/unread" : null);
   const { reload } = chat;
-  useSocketEvent("chat:message", () => { if (!inChat) reload(); });
-  useEffect(() => { if (!inChat) reload(); }, [inChat, reload]);
+  useSocketEvent("chat:message", () => { if (!inChat && hasChat) reload(); });
+  useEffect(() => { if (!inChat && hasChat) reload(); }, [inChat, hasChat, reload]);
   const count = chat.data?.unread ?? 0;
+  // Approvals and proofs waiting for me; refreshed whenever a notification arrives.
+  const waiting = useApi<{ approvals: number; proofs: number }>("/approvals/summary");
+  const reloadWaiting = waiting.reload;
+  useSocketEvent("notification:new", () => reloadWaiting());
+  useEffect(() => { reloadWaiting(); }, [path, reloadWaiting]);
+  const waitingCount = (waiting.data?.approvals ?? 0) + (waiting.data?.proofs ?? 0);
 
   // Close the phone drawer after navigating.
   useEffect(() => { onClose(); }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -66,10 +73,13 @@ export function LeftRail({ onSearch, open, onClose }: { onSearch: () => void; op
       <RailLink href="/me" icon={<House />} label="Me" active={is("/me")} />
       <RailLink href="/projects" icon={<Folder />} label="Projects" active={is("/projects")} />
       {canManage && <RailLink href="/everything" icon={<Globe />} label="Everything" active={is("/everything")} />}
-      <RailLink href="/chat" icon={<MessagesSquare />} label="Chat" active={is("/chat")} badge={inChat ? 0 : count} />
+      {hasChat && <RailLink href="/chat" icon={<MessagesSquare />} label="Chat" active={is("/chat")} badge={inChat ? 0 : count} />}
+      <RailLink href="/approvals" icon={<Stamp />} label="Approvals" active={is("/approvals")} badge={waitingCount} />
       <RailLink href="/reports" icon={<ChartColumn />} label="Reports" active={is("/reports")} />
+      {!isExternal && <RailLink href="/workload" icon={<Gauge />} label="Workload" active={is("/workload")} />}
       {canManage && <RailLink href="/people" icon={<Users />} label="People" active={is("/people")} />}
       {isOwner && <RailLink href="/companies" icon={<Building2 />} label="Companies" active={is("/companies")} />}
+      <RailLink href="/trash" icon={<Trash2 />} label="Trash" active={is("/trash")} />
       <div className="mt-auto flex flex-col items-center gap-2 max-md:flex-row-reverse max-md:justify-between max-md:border-t max-md:border-white/10 max-md:px-2 max-md:pt-3">
         <Link href="/help" title="Help" aria-label="Help" className={clsx("flex size-8 items-center justify-center rounded-lg hover:bg-white/10 hover:text-white", is("/help") ? "text-white" : "text-rail-text")}>
           <CircleHelp className="size-[18px]" />

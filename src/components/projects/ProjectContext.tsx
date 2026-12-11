@@ -1,11 +1,12 @@
 "use client";
 import { createContext, useContext } from "react";
-import type { ProjectDetail, Stage, Tasklist } from "@/lib/types";
+import type { CustomField, ProjectDetail, Stage, Tasklist } from "@/lib/types";
 
 export interface ProjectCtx {
   project: ProjectDetail;
   stages: Stage[];
   tasklists: Tasklist[];
+  custom_fields: CustomField[];
   reload: () => Promise<void>;
 }
 

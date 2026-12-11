@@ -3,12 +3,13 @@ import clsx from "clsx";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown, ChevronRight, Circle, CircleCheck, Columns3, Filter, Kanban, ListChecks, Plus, Search, Table2, Trash2, X,
+  ChevronDown, ChevronRight, Circle, CircleCheck, Columns3, Copy, FileUp, Filter, FolderInput, Hourglass, Kanban, ListChecks, Plus, Repeat, Search, Settings2, Table2, Trash2, X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { useIsMobile } from "@/lib/useIsMobile";
-import { isOverdue, shortDate } from "@/lib/format";
+import { addDaysISO, isOverdue, shortDate, todayISO } from "@/lib/format";
+import { ViewsMenu } from "@/components/views/SavedViews";
 import { useProject } from "@/components/projects/ProjectContext";
 import { useSocketEvent } from "@/components/providers/RealtimeProvider";
 import { useToast } from "@/components/providers/ToastProvider";
@@ -20,13 +21,43 @@ import { ConfirmDialog } from "@/components/ui/Modal";
 import { MenuItem, Popover } from "@/components/ui/Popover";
 import { EmptyState, ErrorState, PageLoader, ProgressBar } from "@/components/ui/misc";
 import TaskFormModal from "@/components/tasks/TaskFormModal";
-import type { Stage, Task, Tasklist } from "@/lib/types";
+import { CustomFieldInput, CustomFieldsManager, TransferModal } from "@/components/tasks/TaskPlanning";
+import { ImportModal } from "@/components/ImportModal";
+import type { CustomField, Stage, Task, Tasklist } from "@/lib/types";
+import { useAuth } from "@/components/providers/AuthProvider";
 
 const COLUMNS = [
   { id: "subtasks", label: "Subtasks" }, { id: "start", label: "Start date" }, { id: "due", label: "Due date" }, { id: "stage", label: "Stage" },
   { id: "assignees", label: "Assignees" }, { id: "progress", label: "Progress" }, { id: "labels", label: "Labels" },
 ] as const;
-type ColId = (typeof COLUMNS)[number]["id"];
+type ColId = (typeof COLUMNS)[number]["id"] | `cf:${string}`;
+
+type TaskFilters = {
+  q: string;
+  /** "me", "none" (unassigned) or user ids. */
+  assignees: string[];
+  stages: string[];
+  labels: string[];
+  due: "" | "overdue" | "today" | "week" | "none";
+  status: "all" | "open" | "completed";
+  sort: "manual" | "due" | "start" | "title" | "newest" | "progress";
+};
+const NO_FILTERS: TaskFilters = { q: "", assignees: [], stages: [], labels: [], due: "", status: "all", sort: "manual" };
+/** What a saved view stores: the filters plus layout, columns and tasklist. */
+type ViewState = TaskFilters & { layout: "table" | "board"; hidden: ColId[]; list: string };
+
+const DUE_OPTIONS = [["", "Any time"], ["overdue", "Overdue"], ["today", "Due today"], ["week", "Due in the next 7 days"], ["none", "No due date"]] as const;
+const SORT_OPTIONS = [["manual", "Manual order"], ["due", "Due date"], ["start", "Start date"], ["title", "Title (A–Z)"], ["newest", "Newest first"], ["progress", "Progress"]] as const;
+
+function toggle<T>(list: T[], v: T) { return list.includes(v) ? list.filter((x) => x !== v) : [...list, v]; }
+
+/** Small markers after a task title: repeats, and waiting on other tasks. */
+function TaskMarkers({ t }: { t: Task }) {
+  return (<>
+    {t.recurrence && <span title={t.recurrence_label || "Repeats"} className="ml-1.5 inline-flex align-[-2px] text-violet-600 dark:text-violet-400"><Repeat className="size-3.5" /></span>}
+    {t.blocked_by > 0 && !t.completed && <span title={`Waiting on ${t.blocked_by} task${t.blocked_by > 1 ? "s" : ""}`} className="ml-1.5 inline-flex align-[-2px] text-amber-600"><Hourglass className="size-3.5" /></span>}
+  </>);
+}
 
 function usePersisted<T>(key: string, initial: T) {
   const [v, setV] = useState<T>(initial);
@@ -35,7 +66,8 @@ function usePersisted<T>(key: string, initial: T) {
 }
 
 export default function TasksPage() {
-  const { project, stages, tasklists, reload: reloadProject } = useProject();
+  const { can } = useAuth();
+  const { project, stages, tasklists, custom_fields: fields, reload: reloadProject } = useProject();
   const user = useUser();
   const params = useSearchParams();
   const router = useRouter();
@@ -45,11 +77,16 @@ export default function TasksPage() {
   const { data, error, loading, reload, setData } = useApi<{ tasks: Task[] }>(`/projects/${project.id}/tasks`);
   const [view, setView] = usePersisted<"table" | "board">("wh-task-view", "table");
   const [hidden, setHidden] = usePersisted<ColId[]>("wh-task-cols-hidden", []);
-  const [q, setQ] = useState("");
-  const [filters, setFilters] = useState({ mine: false, hideCompleted: false, stage: "" });
+  const [filters, setFilters] = useState<TaskFilters>(NO_FILTERS);
+  const q = filters.q;
+  const setQ = (v: string) => setFilters((f) => ({ ...f, q: v }));
+  const mine = filters.assignees.includes("me");
   const [selected, setSelected] = useState<string[]>([]);
   const [adding, setAdding] = useState<{ tasklistId?: string; stageId?: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [transfer, setTransfer] = useState<"copy" | "move" | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [managingFields, setManagingFields] = useState(false);
   const mobile = useIsMobile();
 
   // Debounced refetch on realtime changes from other users.
@@ -75,13 +112,51 @@ export default function TasksPage() {
     let list = (data?.tasks || []).filter((t) => !t.parent_id);
     if (listId) list = list.filter((t) => t.tasklist_id === listId);
     if (q) list = list.filter((t) => t.title.toLowerCase().includes(q.toLowerCase()));
-    if (filters.mine) list = list.filter((t) => t.assignees.some((a) => a.id === user.id));
-    if (filters.hideCompleted) list = list.filter((t) => !t.completed);
-    if (filters.stage) list = list.filter((t) => t.stage_id === filters.stage);
+    if (filters.assignees.length) {
+      const ids = filters.assignees.map((a) => (a === "me" ? user.id : a));
+      list = list.filter((t) => (ids.includes("none") && !t.assignees.length) || t.assignees.some((a) => ids.includes(a.id)));
+    }
+    if (filters.status === "open") list = list.filter((t) => !t.completed);
+    if (filters.status === "completed") list = list.filter((t) => t.completed);
+    if (filters.stages.length) list = list.filter((t) => !!t.stage_id && filters.stages.includes(t.stage_id));
+    if (filters.labels.length) list = list.filter((t) => t.labels.some((l) => filters.labels.includes(l.name)));
+    if (filters.due) {
+      const today = todayISO();
+      const week = addDaysISO(today, 7);
+      list = list.filter((t) => {
+        if (filters.due === "none") return !t.due_date;
+        if (!t.due_date || t.completed) return false;
+        if (filters.due === "overdue") return t.due_date < today;
+        if (filters.due === "today") return t.due_date === today;
+        return t.due_date >= today && t.due_date <= week;
+      });
+    }
+    const byDate = (k: "due_date" | "start_date") => (a: Task, b: Task) => (a[k] || "9999") < (b[k] || "9999") ? -1 : (a[k] || "9999") > (b[k] || "9999") ? 1 : 0;
+    if (filters.sort === "due") list = [...list].sort(byDate("due_date"));
+    if (filters.sort === "start") list = [...list].sort(byDate("start_date"));
+    if (filters.sort === "title") list = [...list].sort((a, b) => a.title.localeCompare(b.title));
+    if (filters.sort === "newest") list = [...list].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    if (filters.sort === "progress") list = [...list].sort((a, b) => b.progress - a.progress);
     return list;
   }, [data, listId, q, filters, user.id]);
-  const visibleLists = listId ? tasklists.filter((l) => l.id === listId) : tasklists;
-  const activeFilters = Number(filters.mine) + Number(filters.hideCompleted) + Number(!!filters.stage);
+  const activeFilters = Number(filters.assignees.length > 0) + Number(filters.stages.length > 0) + Number(filters.labels.length > 0)
+    + Number(!!filters.due) + Number(filters.status !== "all") + Number(filters.sort !== "manual");
+  // While filtering, lists with no matching tasks are hidden.
+  const visibleLists = (listId ? tasklists.filter((l) => l.id === listId) : tasklists)
+    .filter((l) => listId || (!q && activeFilters - Number(filters.sort !== "manual") === 0) || tasks.some((t) => t.tasklist_id === l.id));
+  const labelNames = useMemo(() => [...new Set((data?.tasks || []).flatMap((t) => t.labels.map((l) => l.name)))].sort(), [data]);
+
+  const viewState: ViewState = { ...filters, layout: view, hidden, list: listId || "" };
+  const viewDefaults: ViewState = { ...NO_FILTERS, layout: view, hidden, list: "" };
+  const applyView = (v: ViewState) => {
+    const { layout, hidden: cols, list, ...f } = v;
+    setFilters({ ...NO_FILTERS, ...f });
+    if (layout && layout !== view) setView(layout);
+    if (cols) setHidden(cols);
+    const p = new URLSearchParams(params.toString());
+    if (list && tasklists.some((l) => l.id === list)) p.set("list", list); else p.delete("list");
+    if ((p.get("list") || "") !== (listId || "")) router.replace(`/projects/${project.id}/tasks${p.toString() ? `?${p}` : ""}`);
+  };
 
   /** Optimistic patch: update locally, send, then reconcile with the server's version. */
   const patchTask = async (t: Task, body: Partial<Task> & Record<string, unknown>) => {
@@ -102,7 +177,8 @@ export default function TasksPage() {
     setConfirmDelete(false);
     const results = await Promise.allSettled(ids.map((id) => (body === "delete" ? api.del(`/tasks/${id}`) : api.patch(`/tasks/${id}`, body))));
     const failed = results.filter((r) => r.status === "rejected").length;
-    if (failed) toast.error(`${failed} of ${ids.length} tasks could not be updated (permissions)`);
+    if (failed) toast.error(`${failed} of ${ids.length} tasks could not be ${body === "delete" ? "deleted" : "updated"} (permissions)`);
+    else if (body === "delete") toast.success(`${ids.length} task${ids.length > 1 ? "s" : ""} moved to the trash`, { label: "View trash", onClick: () => router.push(`/trash?project=${project.id}`) });
     else toast.success(`${ids.length} task${ids.length > 1 ? "s" : ""} updated`);
     reload();
     reloadProject();
@@ -119,14 +195,15 @@ export default function TasksPage() {
 
       {/* Toolbar */}
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4 max-md:gap-1 max-md:px-2">
-        <Popover trigger={({ toggle }) => (
+        {(can("tasks.create") || project.can_manage) && <Popover trigger={({ toggle }) => (
           <Button size="sm" variant="outline" onClick={toggle} className="border-accent/40"><Plus className="size-3.5" /><span className="max-sm:hidden">Add</span><ChevronDown className="size-3" /></Button>
         )}>
           {(close) => (<>
-            <MenuItem onClick={() => { close(); setAdding({ tasklistId: listId || undefined }); }}>Task</MenuItem>
+            {can("tasks.create") && <MenuItem onClick={() => { close(); setAdding({ tasklistId: listId || undefined }); }}>Task</MenuItem>}
             {project.can_manage && <MenuItem onClick={() => { close(); document.querySelector<HTMLButtonElement>('[aria-label="Add tasklist"]')?.click(); }}>Tasklist</MenuItem>}
+            {project.can_manage && <MenuItem icon={<FileUp />} onClick={() => { close(); setImporting(true); }}>Import from CSV</MenuItem>}
           </>)}
-        </Popover>
+        </Popover>}
         <div className="ml-1 flex shrink-0 rounded-md bg-surface-3 p-0.5">
           {([["board", Kanban, "Board"], ["table", Table2, "Table"]] as const).map(([v, Icon, label]) => (
             <button key={v} onClick={() => setView(v)} aria-pressed={view === v} className={clsx("flex h-7 items-center gap-1.5 rounded px-2.5 text-[13px]", view === v ? "bg-surface font-medium shadow-sm" : "text-muted hover:text-text")}>
@@ -139,21 +216,67 @@ export default function TasksPage() {
             <Search className="absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-subtle" />
             <input className="input h-7 w-48 pl-7 max-md:w-full" placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
-          <Popover align="right" className="w-60 space-y-2 p-3" trigger={({ toggle }) => (
+          <ViewsMenu page="tasks" projectId={project.id} current={viewState} defaults={viewDefaults} onApply={applyView} storageKey={`wh-view-${project.id}`} />
+          <Popover align="right" className="max-h-[70vh] w-72 space-y-3 overflow-y-auto p-3" trigger={({ toggle }) => (
             <button onClick={toggle} aria-label="Filters" className={clsx("relative flex size-7 items-center justify-center rounded-md hover:bg-surface-3", activeFilters && "text-primary")}>
               <Filter className="size-4" />
               {!!activeFilters && <span className="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-white">{activeFilters}</span>}
             </button>
           )}>
-            <label className="flex items-center gap-2"><input type="checkbox" className="accent-[var(--primary)]" checked={filters.mine} onChange={(e) => setFilters({ ...filters, mine: e.target.checked })} />Assigned to me</label>
-            <label className="flex items-center gap-2"><input type="checkbox" className="accent-[var(--primary)]" checked={filters.hideCompleted} onChange={(e) => setFilters({ ...filters, hideCompleted: e.target.checked })} />Hide completed</label>
-            <div><span className="label">Stage</span>
-              <select className="input" value={filters.stage} onChange={(e) => setFilters({ ...filters, stage: e.target.value })}>
-                <option value="">Any stage</option>{stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+            <div>
+              <span className="label">Status</span>
+              <div className="flex rounded-md bg-surface-3 p-0.5">
+                {([["all", "All"], ["open", "Open"], ["completed", "Completed"]] as const).map(([v, label]) => (
+                  <button key={v} onClick={() => setFilters({ ...filters, status: v })} aria-pressed={filters.status === v}
+                    className={clsx("h-6 flex-1 rounded text-xs", filters.status === v ? "bg-surface font-medium shadow-sm" : "text-muted")}>{label}</button>
+                ))}
+              </div>
             </div>
+            <div>
+              <span className="label">Assignee</span>
+              <div className="max-h-36 space-y-0.5 overflow-y-auto">
+                {[{ id: "me", full_name: "Me" }, { id: "none", full_name: "Unassigned" }, ...project.members.filter((m) => m.id !== user.id)].map((m) => (
+                  <label key={m.id} className="flex items-center gap-2 text-[13px]"><input type="checkbox" className="accent-[var(--primary)]" checked={filters.assignees.includes(m.id)} onChange={() => setFilters({ ...filters, assignees: toggle(filters.assignees, m.id) })} /><span className="truncate">{m.full_name}</span></label>
+                ))}
+              </div>
+            </div>
+            <div>
+              <span className="label">Stage</span>
+              <div className="flex flex-wrap gap-1">
+                {stages.map((s) => (
+                  <button key={s.id} onClick={() => setFilters({ ...filters, stages: toggle(filters.stages, s.id) })} aria-pressed={filters.stages.includes(s.id)}
+                    className={clsx("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs", filters.stages.includes(s.id) ? "border-primary bg-primary-soft text-primary" : "border-border text-muted")}>
+                    <span className="size-2 rounded-sm" style={{ background: s.color }} />{s.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {labelNames.length > 0 && (
+              <div>
+                <span className="label">Labels</span>
+                <div className="flex flex-wrap gap-1">
+                  {labelNames.map((n) => (
+                    <button key={n} onClick={() => setFilters({ ...filters, labels: toggle(filters.labels, n) })} aria-pressed={filters.labels.includes(n)}
+                      className={clsx("rounded-full border px-2 py-0.5 text-xs", filters.labels.includes(n) ? "border-primary bg-primary-soft text-primary" : "border-border text-muted")}>{n}</button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <div><span className="label">Due</span>
+                <select className="input h-8" value={filters.due} onChange={(e) => setFilters({ ...filters, due: e.target.value as TaskFilters["due"] })}>
+                  {DUE_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </div>
+              <div><span className="label">Sort by</span>
+                <select className="input h-8" value={filters.sort} onChange={(e) => setFilters({ ...filters, sort: e.target.value as TaskFilters["sort"] })}>
+                  {SORT_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </div>
+            </div>
+            {activeFilters > 0 && <button className="text-[13px] text-primary hover:underline" onClick={() => setFilters({ ...NO_FILTERS, q: filters.q })}>Clear filters</button>}
           </Popover>
-          <button onClick={() => setFilters({ ...filters, mine: !filters.mine })} title="Only my tasks" className={clsx("rounded-full", filters.mine && "ring-2 ring-primary")}>
+          <button onClick={() => setFilters({ ...filters, assignees: toggle(filters.assignees, "me") })} title="Only my tasks" className={clsx("rounded-full", mine && "ring-2 ring-primary")}>
             <Avatar user={user} size="sm" />
           </button>
           {view === "table" && !mobile && (
@@ -161,11 +284,16 @@ export default function TasksPage() {
               <button onClick={toggle} aria-label="Columns" className="flex size-7 items-center justify-center rounded-md hover:bg-surface-3"><Columns3 className="size-4" /></button>
             )}>
               <div className="px-2.5 py-1 text-[11px] font-semibold uppercase text-subtle">Columns</div>
-              {COLUMNS.map((c) => (
+              {[...COLUMNS, ...fields.map((f) => ({ id: `cf:${f.id}` as ColId, label: f.name }))].map((c) => (
                 <label key={c.id} className="flex items-center gap-2 rounded px-2.5 py-1.5 hover:bg-surface-3">
-                  <input type="checkbox" className="accent-[var(--primary)]" checked={!hidden.includes(c.id)} onChange={() => setHidden(hidden.includes(c.id) ? hidden.filter((x) => x !== c.id) : [...hidden, c.id])} />{c.label}
+                  <input type="checkbox" className="accent-[var(--primary)]" checked={!hidden.includes(c.id)} onChange={() => setHidden(hidden.includes(c.id) ? hidden.filter((x) => x !== c.id) : [...hidden, c.id])} /><span className="truncate">{c.label}</span>
                 </label>
               ))}
+              {project.can_manage && (
+                <button onClick={() => setManagingFields(true)} className="mt-1 flex w-full items-center gap-2 border-t border-border px-2.5 pb-1 pt-2 text-left text-[13px] text-primary hover:underline">
+                  <Settings2 className="size-3.5" />Custom fields…
+                </button>
+              )}
             </Popover>
           )}
         </div>
@@ -178,6 +306,8 @@ export default function TasksPage() {
           <Popover trigger={({ toggle }) => <Button size="sm" variant="outline" onClick={toggle}><span className="max-sm:hidden">Move to </span>stage<ChevronDown className="size-3" /></Button>}>
             {(close) => stages.map((s) => <MenuItem key={s.id} onClick={() => { close(); bulk({ stage_id: s.id }); }} icon={<span className="size-2.5 rounded-sm" style={{ background: s.color }} />}>{s.name}</MenuItem>)}
           </Popover>
+          <Button size="sm" variant="outline" onClick={() => setTransfer("copy")} aria-label="Copy to project"><Copy className="size-3.5" /><span className="max-lg:hidden">Copy to…</span></Button>
+          <Button size="sm" variant="outline" onClick={() => setTransfer("move")} aria-label="Move to project"><FolderInput className="size-3.5" /><span className="max-lg:hidden">Move to…</span></Button>
           <Button size="sm" variant="outline" className="text-danger" onClick={() => setConfirmDelete(true)}><Trash2 className="size-3.5" /><span className="max-sm:hidden">Delete</span></Button>
           <button className="ml-auto text-muted" onClick={() => setSelected([])} aria-label="Clear selection"><X className="size-4" /></button>
         </div>
@@ -189,7 +319,7 @@ export default function TasksPage() {
         ) : view === "table" && mobile ? (
           <MobileTaskList lists={visibleLists} tasks={tasks} selected={selected} setSelected={setSelected} onPatch={patchTask} onOpen={(t) => openTask(t.id, reload)} />
         ) : view === "table" ? (
-          <TaskTable lists={visibleLists} tasks={tasks} stages={stages} hidden={hidden} selected={selected} setSelected={setSelected}
+          <TaskTable lists={visibleLists} tasks={tasks} stages={stages} fields={fields} hidden={hidden} selected={selected} setSelected={setSelected}
             onPatch={patchTask} onOpen={(t) => openTask(t.id, reload)} projectId={project.id} onCreated={() => { reload(); reloadProject(); }} />
         ) : (
           <TaskBoard tasks={tasks} stages={stages} onPatch={patchTask} onOpen={(t) => openTask(t.id, reload)} onAdd={(stageId) => setAdding({ stageId, tasklistId: listId || undefined })} />
@@ -197,6 +327,23 @@ export default function TasksPage() {
       </div>
 
       {adding && <TaskFormModal projectId={project.id} tasklistId={adding.tasklistId} stageId={adding.stageId} onClose={() => setAdding(null)} onSaved={() => { reload(); reloadProject(); }} />}
+      {transfer && (
+        <TransferModal mode={transfer} taskIds={selected} sourceProjectId={project.id} onClose={() => setTransfer(null)}
+          onDone={() => { setSelected([]); reload(); reloadProject(); }} />
+      )}
+      {managingFields && <CustomFieldsManager projectId={project.id} fields={fields} onClose={() => setManagingFields(false)} onChanged={() => { reloadProject(); reload(); }} />}
+      {importing && (
+        <ImportModal title="Import tasks from CSV" endpoint={`/projects/${project.id}/import/tasks`}
+          columns={["Title", "Description", "Tasklist", "Stage", "Assignees", "Start date", "Due date", "Estimated hours", "Labels", "Parent", ...fields.map((f) => f.name)]}
+          sample={["Write the launch plan", "First draft for review", tasklists[0]?.name || "To-Do", stages[0]?.name || "", user.email, "2026-01-05", "2026-01-09", "6", "planning; launch", "", ...fields.map((f) => (f.type === "dropdown" ? f.options[0] : f.type === "number" ? "1" : f.type === "date" ? "2026-01-09" : ""))]}
+          help={<>
+            Only <b>Title</b> is required. Assignees are emails or full names of project members, separated by semicolons.
+            Dates can be YYYY-MM-DD or {user.date_format}. A tasklist that doesn&apos;t exist yet is created. Put a task&apos;s title in <b>Parent</b> to make a row its subtask.
+            {fields.length > 0 && <> Columns named after this project&apos;s custom fields ({fields.map((f) => f.name).join(", ")}) fill those fields.</>}
+          </>}
+          describe={(r) => [r.tasklist && `${r.tasklist}${r.new_tasklist ? " (new)" : ""}`, r.stage, r.assignees ? `${r.assignees} assignee${r.assignees === 1 ? "" : "s"}` : null, r.due_date && `due ${r.due_date}`, r.subtask_of && `subtask of “${r.subtask_of}”`].filter(Boolean).join(" · ")}
+          onClose={() => setImporting(false)} onImported={() => { reload(); reloadProject(); }} />
+      )}
       {confirmDelete && <ConfirmDialog title={`Delete ${selected.length} task${selected.length > 1 ? "s" : ""}?`} body="Subtasks are deleted too. Logged time is kept but unlinked from the task." onClose={() => setConfirmDelete(false)} onConfirm={() => bulk("delete")} />}
     </div>
   );
@@ -205,18 +352,19 @@ export default function TasksPage() {
 /* ================= Table view ================= */
 
 function TaskTable({
-  lists, tasks, stages, hidden, selected, setSelected, onPatch, onOpen, projectId, onCreated,
+  lists, tasks, stages, fields, hidden, selected, setSelected, onPatch, onOpen, projectId, onCreated,
 }: {
-  lists: Tasklist[]; tasks: Task[]; stages: Stage[]; hidden: ColId[]; selected: string[]; setSelected: (s: string[]) => void;
+  lists: Tasklist[]; tasks: Task[]; stages: Stage[]; fields: CustomField[]; hidden: ColId[]; selected: string[]; setSelected: (s: string[]) => void;
   onPatch: (t: Task, body: Record<string, unknown>) => void; onOpen: (t: Task) => void; projectId: string; onCreated: () => void;
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const show = (c: ColId) => !hidden.includes(c);
-  const colCount = 3 + COLUMNS.filter((c) => show(c.id)).length;
+  const shownFields = fields.filter((f) => show(`cf:${f.id}`));
+  const colCount = 3 + COLUMNS.filter((c) => show(c.id)).length + shownFields.length;
   const allIds = tasks.map((t) => t.id);
 
   return (
-    <table className="w-full min-w-[980px] border-collapse">
+    <table className="w-full border-collapse" style={{ minWidth: 980 + shownFields.length * 150 }}>
       <thead className="sticky top-0 z-10 bg-surface">
         <tr>
           <th className="th w-9 text-center">
@@ -231,6 +379,7 @@ function TaskTable({
           {show("assignees") && <th className="th w-28 border-l text-center">Assignees</th>}
           {show("progress") && <th className="th w-28 border-l text-center">Progress</th>}
           {show("labels") && <th className="th w-36 border-l text-center">Labels</th>}
+          {shownFields.map((f) => <th key={f.id} className="th w-36 border-l text-center" title={f.name}><span className="line-clamp-1">{f.name}</span></th>)}
         </tr>
       </thead>
       <tbody>
@@ -251,7 +400,7 @@ function TaskTable({
                     </button>
                   </td>
                   <td className="td">
-                    <button onClick={() => onOpen(t)} className={clsx("text-left hover:text-primary", t.completed && "text-muted line-through")}>{t.title}</button>
+                    <button onClick={() => onOpen(t)} className={clsx("text-left hover:text-primary", t.completed && "text-muted line-through")}>{t.title}</button><TaskMarkers t={t} />
                   </td>
                   {show("subtasks") && <td className="td border-l text-center text-xs text-muted">{t.subtask_count ? <button onClick={() => onOpen(t)} className="hover:text-primary">{t.subtask_done}/{t.subtask_count}</button> : ""}</td>}
                   {show("start") && <td className="td border-l p-0"><DateCell value={t.start_date} onChange={(v) => onPatch(t, { start_date: v })} /></td>}
@@ -281,6 +430,11 @@ function TaskTable({
                       </div>
                     </td>
                   )}
+                  {shownFields.map((f) => (
+                    <td key={f.id} className="td border-l px-1.5">
+                      <CustomFieldInput compact field={f} value={t.custom[f.id]} onSave={(v) => onPatch(t, { custom_fields: { [f.id]: v }, custom: { ...t.custom, [f.id]: v ?? "" } })} />
+                    </td>
+                  ))}
                 </tr>
               ))}
             </ListGroup>
@@ -294,6 +448,7 @@ function TaskTable({
 function ListGroup({ list, rows, colCount, collapsed, onToggle, projectId, onCreated, children }: {
   list: Tasklist; rows: Task[]; colCount: number; collapsed: boolean; onToggle: () => void; projectId: string; onCreated: () => void; children: React.ReactNode;
 }) {
+  const canAdd = useAuth().can("tasks.create");
   const toast = useToast();
   const [title, setTitle] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -316,7 +471,7 @@ function ListGroup({ list, rows, colCount, collapsed, onToggle, projectId, onCre
         </td>
       </tr>
       {!collapsed && children}
-      {!collapsed && (
+      {!collapsed && canAdd && (
         <tr>
           <td />
           <td colSpan={colCount - 1} className="h-9 border-b border-border px-2">
@@ -364,6 +519,7 @@ function ProgressCell({ value, onChange }: { value: number; onChange: (v: number
 /* ================= Board view ================= */
 
 function TaskBoard({ tasks, stages, onPatch, onOpen, onAdd }: { tasks: Task[]; stages: Stage[]; onPatch: (t: Task, b: Record<string, unknown>) => void; onOpen: (t: Task) => void; onAdd: (stageId: string) => void }) {
+  const canAdd = useAuth().can("tasks.create");
   const [dragId, setDragId] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const drop = (stage: Stage) => {
@@ -383,7 +539,7 @@ function TaskBoard({ tasks, stages, onPatch, onOpen, onAdd }: { tasks: Task[]; s
               <span className="size-2.5 rounded-sm" style={{ background: s.color }} />
               <span className="font-semibold">{s.name}</span>
               <span className="text-xs text-muted">{col.length}</span>
-              <button onClick={() => onAdd(s.id)} className="ml-auto rounded p-0.5 text-muted hover:bg-surface" aria-label={`Add task to ${s.name}`}><Plus className="size-4" /></button>
+              {canAdd && <button onClick={() => onAdd(s.id)} className="ml-auto rounded p-0.5 text-muted hover:bg-surface" aria-label={`Add task to ${s.name}`}><Plus className="size-4" /></button>}
             </div>
             <div className="flex-1 space-y-2 overflow-y-auto px-2 pb-2">
               {col.map((t) => (
@@ -393,7 +549,7 @@ function TaskBoard({ tasks, stages, onPatch, onOpen, onAdd }: { tasks: Task[]; s
                     <button onClick={(e) => { e.stopPropagation(); onPatch(t, { completed: !t.completed, progress: t.completed ? 0 : 100 }); }} className="mt-0.5 text-muted" aria-label="Toggle complete">
                       {t.completed ? <CircleCheck className="size-4 text-green-600" /> : <Circle className="size-4" />}
                     </button>
-                    <span className={clsx("flex-1", t.completed && "text-muted line-through")}>{t.title}</span>
+                    <span className={clsx("flex-1", t.completed && "text-muted line-through")}>{t.title}<TaskMarkers t={t} /></span>
                   </div>
                   {!!t.labels.length && <div className="mt-2 flex flex-wrap gap-1">{t.labels.map((l, i) => <span key={i} className="rounded px-1.5 text-[10px] font-medium leading-4 text-white" style={{ background: l.color }}>{l.name}</span>)}</div>}
                   {t.progress > 0 && t.progress < 100 && <ProgressBar value={t.progress} className="mt-2 h-1.5" showLabel={false} />}
@@ -437,7 +593,7 @@ function MobileTaskList({ lists, tasks, selected, setSelected, onPatch, onOpen }
                   {t.completed ? <CircleCheck className="size-5 text-green-600" /> : <Circle className="size-5" />}
                 </button>
                 <button onClick={() => (selected.length ? toggleSel(t.id) : onOpen(t))} className="min-w-0 flex-1 text-left">
-                  <div className={clsx("text-sm", t.completed && "text-muted line-through")}>{t.title}</div>
+                  <div className={clsx("text-sm", t.completed && "text-muted line-through")}>{t.title}<TaskMarkers t={t} /></div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
                     {t.stage_name && <span className="flex items-center gap-1"><span className="size-2 rounded-sm" style={{ background: t.stage_color || "#475569" }} />{t.stage_name}</span>}
                     {t.due_date && <span className={clsx(isOverdue(t.due_date, t.completed) && "font-medium text-danger")}>Due {shortDate(t.due_date)}</span>}

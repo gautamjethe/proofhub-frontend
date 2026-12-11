@@ -2,7 +2,8 @@
 import clsx from "clsx";
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Bell, Code, Copy, Download, KeyRound, Languages, Mail, Pencil, ShieldCheck, Smartphone } from "lucide-react";
+import { Bell, Code, Copy, Download, KeyRound, Languages, Mail, Network, Pencil, ShieldCheck, Smartphone } from "lucide-react";
+import { IpRestrictions } from "@/components/admin/IpRestrictions";
 import { api } from "@/lib/api";
 import { ROLE_LABEL } from "@/lib/format";
 import { useAuth, useUser } from "@/components/providers/AuthProvider";
@@ -24,11 +25,13 @@ function Settings() {
   const params = useSearchParams();
   const router = useRouter();
   const tab = params.get("tab") || "profile";
+  const { isAdmin } = useAuth();
+  const tabs = isAdmin ? [...TABS.slice(0, 5), ["security", "IP restrictions", Network] as const, ...TABS.slice(5)] : TABS;
   return (
     <div className="flex h-full bg-surface max-md:flex-col">
       <nav className="w-64 shrink-0 border-r border-border bg-surface-2 p-3 max-md:no-scrollbar max-md:flex max-md:w-auto max-md:gap-1 max-md:overflow-x-auto max-md:border-b max-md:border-r-0 max-md:p-2">
         <h1 className="mb-3 px-2 text-[15px] font-semibold max-md:hidden">Settings</h1>
-        {TABS.map(([id, label, Icon]) => (
+        {tabs.map(([id, label, Icon]) => (
           <button key={id} onClick={() => router.replace(`/settings?tab=${id}`)} className={clsx("flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] max-md:w-auto max-md:shrink-0 max-md:whitespace-nowrap", tab === id ? "bg-primary-soft font-medium text-primary" : "hover:bg-surface-3")}>
             <Icon className="size-4" />{label}
           </button>
@@ -41,6 +44,7 @@ function Settings() {
           {tab === "password" && <div className="space-y-10"><Password /><TwoFactor /><GoogleAccount /></div>}
           {tab === "notifications" && <Notice title="Notifications" body="In-app notifications appear under the bell in the right dock for task assignments, comments and updates on tasks you follow, reminders, and project activity. Choose which of these also reach your inbox under Email preferences." />}
           {tab === "email" && <EmailPrefs />}
+          {tab === "security" && isAdmin && <IpRestrictions />}
           {tab === "api" && <Notice title="API access" body="Personal access tokens and webhooks are planned for a later release. The REST API used by this app is documented in the project README." />}
           {tab === "mobile" && <Notice title="Mobile apps" body="Native iOS and Android apps are planned for Phase 2. The web app works in mobile browsers in the meantime." />}
         </div>
@@ -76,7 +80,7 @@ function Profile() {
         <Avatar user={{ full_name: f.full_name, avatar_color: f.avatar_color }} size="xl" />
         <div>
           <div className="font-medium">{user.email}</div>
-          <div className="text-xs text-muted">{ROLE_LABEL[user.role]}{user.company_name ? ` · ${user.company_name}` : ""}</div>
+          <div className="text-xs text-muted">{user.role_name || ROLE_LABEL[user.role]}{user.company_name ? ` · ${user.company_name}` : ""}</div>
           <div className="mt-2 flex gap-1.5">{COLORS.map((c) => <button type="button" key={c} onClick={() => setF({ ...f, avatar_color: c })} aria-label={`Avatar color ${c}`} className={clsx("size-5 rounded-full", f.avatar_color === c && "ring-2 ring-offset-2 ring-offset-surface")} style={{ background: c, ["--tw-ring-color" as string]: c }} />)}</div>
         </div>
       </div>

@@ -15,10 +15,12 @@ export function renderMessage(text: string): ReactNode {
   );
 }
 
-const TOKEN = /(`[^`]+`|\*\*[^*]+\*\*|_[^_]+_|\*[^*]+\*|https?:\/\/[^\s<]+)/g;
+const TOKEN = /(@\[[^\]\n]{1,160}\]\([0-9a-f-]{36}\)|`[^`]+`|\*\*[^*]+\*\*|_[^_]+_|\*[^*]+\*|https?:\/\/[^\s<]+)/g;
 
 function inline(line: string): ReactNode[] {
   return line.split(TOKEN).filter(Boolean).map((tok, k) => {
+    const mention = /^@\[([^\]\n]{1,160})\]\(([0-9a-f-]{36})\)$/.exec(tok);
+    if (mention) return <span key={k} data-user={mention[2]} className="mention rounded bg-primary-soft px-0.5 font-medium text-primary">@{mention[1]}</span>;
     if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) return <code key={k} className="rounded bg-surface-3 px-1 font-mono text-[12px]">{tok.slice(1, -1)}</code>;
     if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) return <strong key={k}>{tok.slice(2, -2)}</strong>;
     if ((tok.startsWith("_") && tok.endsWith("_")) || (tok.startsWith("*") && tok.endsWith("*"))) if (tok.length > 2) return <em key={k}>{tok.slice(1, -1)}</em>;
@@ -77,3 +79,6 @@ function taskItem(t: string) {
   if (!m) return inline(t);
   return <span className="inline-flex items-center gap-1.5"><input type="checkbox" checked={m[1].toLowerCase() === "x"} readOnly className="accent-[var(--success)]" />{inline(m[2])}</span>;
 }
+
+/** Mention tokens to plain "@Name", for previews and one-line summaries. */
+export const mentionPlain = (text: string | null | undefined) => (text || "").replace(/@\[([^\]\n]{1,160})\]\([0-9a-f-]{36}\)/g, "@$1");

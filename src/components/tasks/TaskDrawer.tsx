@@ -1,7 +1,9 @@
 "use client";
+import { SaveTemplateModal } from "@/components/templates/Templates";
+import { useAuth } from "@/components/providers/AuthProvider";
 import clsx from "clsx";
 import { useEffect, useState } from "react";
-import { Circle, CircleCheck, Clock, Plus, Tag, Trash2, UserPlus, X } from "lucide-react";
+import { Circle, CircleCheck, Clock, Copy, EllipsisVertical, FolderInput, LayoutTemplate, Plus, Stamp, Tag, Trash2, UserPlus, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { formatMinutes, isOverdue, relTime, shortDate } from "@/lib/format";
@@ -9,18 +11,27 @@ import { Drawer, ConfirmDialog } from "@/components/ui/Modal";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button, IconButton } from "@/components/ui/Button";
 import { PageLoader, ErrorState, Tabs } from "@/components/ui/misc";
-import { Popover } from "@/components/ui/Popover";
+import { MenuItem, Popover } from "@/components/ui/Popover";
+import { MentionTextarea, encodeMentions } from "@/components/ui/MentionTextarea";
+import { renderMessage } from "@/lib/markdown";
+import { CustomFieldInput, RecurrenceEditor, TaskDependencies, TransferModal } from "./TaskPlanning";
+import { AttachmentList, attachmentForm, useAttachPicker } from "@/components/files/Attachments";
+import { RequestApprovalModal } from "@/components/approvals/RequestApprovalModal";
 import { UserPicker } from "@/components/ui/UserPicker";
 import { TaskFollowers, TaskReminders } from "./TaskWatchers";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useUI } from "@/components/providers/UIProvider";
+import { useUser } from "@/components/providers/AuthProvider";
 import type { Comment, Label, ProjectDetail, Stage, Task, TaskDetail } from "@/lib/types";
+import { useUndoDelete } from "@/components/trash/undo";
 
 type Resp = { task: TaskDetail; subtasks: Task[]; comments: Comment[]; activity: { id: string; summary: string; created_at: string; full_name: string; avatar_color: string | null }[] };
 const LABEL_COLORS = ["#ef4444", "#f59e0b", "#10b981", "#0ea5e9", "#6366f1", "#ec4899", "#64748b"];
 
 export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { taskId: string; onClose: () => void; onChange: () => void; onOpenTask: (id: string) => void }) {
   const toast = useToast();
+  const undo = useUndoDelete();
+  const me = useUser();
   const { openAddTime } = useUI();
   const { data, error, loading, reload, setData } = useApi<Resp>(`/tasks/${taskId}`);
   const projectId = data?.task.project_id;
@@ -32,6 +43,12 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
   const [comment, setComment] = useState("");
   const [subtask, setSubtask] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [transfer, setTransfer] = useState<"copy" | "move" | null>(null);
+  const [approval, setApproval] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [sending, setSending] = useState(false);
+  const attach = useAttachPicker();
+  const { can, isExternal } = useAuth();
 
   useEffect(() => {
     if (!data) return;
@@ -50,7 +67,9 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
 
   const patch = async (body: Record<string, unknown>) => {
     try {
-      await api.patch(`/tasks/${t.id}`, body);
+      const r = await api.patch<{ shifted?: { title: string }[]; next_occurrence?: { due_date: string } | null }>(`/tasks/${t.id}`, body);
+      if (r.shifted?.length) toast.success(`${r.shifted.length} dependent task${r.shifted.length > 1 ? "s were" : " was"} moved later to keep the order`);
+      if (r.next_occurrence) toast.success(`Next one created, due ${shortDate(r.next_occurrence.due_date)}`);
       await reload();
       onChange();
     } catch (e) {
@@ -75,18 +94,29 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
   };
 
   const postComment = async () => {
-    if (!comment.trim()) return;
+    if ((!comment.trim() && !attach.files.length) || sending) return;
+    setSending(true);
     try {
-      const { comment: c } = await api.post<{ comment: Comment }>(`/tasks/${t.id}/comments`, { body: comment.trim() });
+      const body = encodeMentions(comment.trim(), members);
+      const { comment: c } = attach.files.length
+        ? await api.upload<{ comment: Comment }>(`/tasks/${t.id}/comments`, attachmentForm({ body }, attach.files))
+        : await api.post<{ comment: Comment }>(`/tasks/${t.id}/comments`, { body });
       setData((d) => d && { ...d, comments: [...d.comments, c] });
       setComment("");
-    } catch (e) { toast.error(e); }
+      attach.clear();
+      reload();
+    } catch (e) { toast.error(e); } finally { setSending(false); }
+  };
+  const deleteComment = async (c: Comment) => {
+    if (!window.confirm("Delete this comment and its attachments?")) return;
+    try { await api.del(`/task-comments/${c.id}`); setData((d) => d && { ...d, comments: d.comments.filter((x) => x.id !== c.id) }); }
+    catch (e) { toast.error(e); }
   };
 
   const remove = async () => {
     try {
-      await api.del(`/tasks/${t.id}`);
-      toast.success("Task deleted");
+      const r = await api.del<{ trash_id?: string }>(`/tasks/${t.id}`);
+      undo("Task", r.trash_id, onChange);
       onChange();
       onClose();
     } catch (e) { toast.error(e); }
@@ -104,10 +134,18 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
         <span className="truncate">{t.tasklist_name}</span>
         {t.parent_id && (<><span>/</span><button className="text-primary hover:underline" onClick={() => onOpenTask(t.parent_id!)}>Parent task</button></>)}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          <Button size="sm" variant="outline" onClick={() => openAddTime({ projectId: t.project_id, taskId: t.id, onSaved: reload })}>
+          {can("time.log") && (<Button size="sm" variant="outline" onClick={() => openAddTime({ projectId: t.project_id, taskId: t.id, onSaved: reload })}>
             <Clock className="size-3.5" /><span className="max-sm:hidden">Log time</span>
-          </Button>
+          </Button>)}
           {(t.can_manage || canEdit) && <IconButton label="Delete task" onClick={() => setConfirmDelete(true)}><Trash2 className="size-4" /></IconButton>}
+          <Popover align="right" trigger={({ toggle }) => <IconButton label="More actions" onClick={toggle}><EllipsisVertical className="size-4" /></IconButton>}>
+            {(close) => (<>
+              <MenuItem icon={<Copy />} onClick={() => { close(); setTransfer("copy"); }}>Copy to…</MenuItem>
+              {!t.parent_id && (t.can_manage || t.created_by === me.id) && <MenuItem icon={<FolderInput />} onClick={() => { close(); setTransfer("move"); }}>Move to…</MenuItem>}
+              {!t.parent_id && !isExternal && can("tasks.create") && <MenuItem icon={<LayoutTemplate />} onClick={() => { close(); setSavingTemplate(true); }}>Save as template…</MenuItem>}
+              {can("approvals.request") && <MenuItem icon={<Stamp />} onClick={() => { close(); setApproval(true); }}>Request approval…</MenuItem>}
+            </>)}
+          </Popover>
           <IconButton label="Close" onClick={onClose}><X className="size-4" /></IconButton>
         </div>
       </div>
@@ -179,6 +217,14 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
             <dt className="text-muted">Reminders</dt>
             <dd><TaskReminders task={t} onChange={(reminders) => setData((d) => d && { ...d, task: { ...d.task, reminders } })} /></dd>
 
+            {!t.parent_id && (<>
+              <dt className="text-muted">Repeat</dt>
+              <dd><RecurrenceEditor value={t.recurrence} disabled={!canEdit} hasDueDate={!!t.due_date} onChange={(recurrence) => patch({ recurrence })} /></dd>
+            </>)}
+
+            <dt className="self-start pt-1 text-muted">Dependencies</dt>
+            <dd><TaskDependencies task={t} onChange={() => { reload(); onChange(); }} onOpenTask={onOpenTask} /></dd>
+
             <dt className="text-muted">Labels</dt>
             <dd className="flex flex-wrap items-center gap-1.5">
               {t.labels.map((l, i) => (
@@ -189,6 +235,13 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
               ))}
               {canEdit && <LabelAdder onAdd={(l) => setLabels([...t.labels, l])} />}
             </dd>
+
+            {t.custom_fields.map((f) => (
+              <div key={f.id} className="contents">
+                <dt className="truncate text-muted" title={f.name}>{f.name}</dt>
+                <dd><CustomFieldInput field={f} value={t.custom[f.id]} disabled={!canEdit} onSave={(v) => patch({ custom_fields: { [f.id]: v } })} /></dd>
+              </div>
+            ))}
 
             <dt className="text-muted">Time logged</dt>
             <dd>{formatMinutes(t.logged_minutes)}</dd>
@@ -236,19 +289,32 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
           {tab === "comments" ? (
             <div className="space-y-4">
               {data.comments.map((c) => (
-                <div key={c.id} className="flex gap-2.5">
+                <div key={c.id} className="group flex gap-2.5">
                   <Avatar user={c} size="md" />
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs"><span className="font-semibold">{c.full_name}</span> <span className="text-subtle">· {relTime(c.created_at)}</span></div>
-                    <div className="mt-0.5 whitespace-pre-wrap break-words">{c.body}</div>
+                    <div className="flex items-center text-xs"><span className="font-semibold">{c.full_name}</span>&nbsp;<span className="text-subtle">· {relTime(c.created_at)}</span>
+                      {(c.user_id === me.id || t.can_manage) && (
+                        <button onClick={() => deleteComment(c)} className="ml-auto rounded p-0.5 text-subtle opacity-0 hover:bg-surface-3 hover:text-danger group-hover:opacity-100 focus:opacity-100" aria-label="Delete comment"><Trash2 className="size-3.5" /></button>
+                      )}
+                    </div>
+                    {c.body && <div className="mt-0.5 break-words">{renderMessage(c.body)}</div>}
+                    <AttachmentList items={c.attachments} />
                   </div>
                 </div>
               ))}
-              <div className="flex gap-2">
-                <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={2} placeholder="Write a comment… (⌘+Enter to send)"
-                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) postComment(); }} className="input" />
-                <Button onClick={postComment} disabled={!comment.trim()}>Send</Button>
-              </div>
+              {can("comments.post") && <div className="space-y-1.5"
+                onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
+                onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); attach.add(e.dataTransfer.files); } }}>
+                <div className="flex gap-2">
+                  <MentionTextarea value={comment} onChange={setComment} users={members} rows={2} placeholder="Write a comment… Type @ to mention someone (⌘+Enter to send)"
+                    onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) postComment(); }} className="input" />
+                  <div className="flex flex-col items-center gap-1">
+                    <Button onClick={postComment} disabled={!comment.trim() && !attach.files.length} loading={sending}>Send</Button>
+                    {attach.button}
+                  </div>
+                </div>
+                {attach.chips}
+              </div>}
             </div>
           ) : (
             <ul className="space-y-2.5">
@@ -265,7 +331,15 @@ export default function TaskDrawer({ taskId, onClose, onChange, onOpenTask }: { 
         </div>
       </div>
       {confirmDelete && (
-        <ConfirmDialog title="Delete task?" body={<>“{t.title}” and its subtasks will be permanently deleted.</>} onClose={() => setConfirmDelete(false)} onConfirm={remove} />
+        <ConfirmDialog title="Delete task?" body={<>“{t.title}” and its subtasks will move to the trash. You can restore them for 30 days.</>} onClose={() => setConfirmDelete(false)} onConfirm={remove} />
+      )}
+      {approval && (
+        <RequestApprovalModal projectId={t.project_id} people={members} taskId={t.id} subject={`"${t.title}"`} onClose={() => setApproval(false)} />
+      )}
+      {savingTemplate && <SaveTemplateModal kind="task" sourceId={t.id} defaultName={t.title} onClose={() => setSavingTemplate(false)} />}
+      {transfer && (
+        <TransferModal mode={transfer} taskIds={[t.id]} sourceProjectId={t.project_id} onClose={() => setTransfer(null)}
+          onDone={(projectId) => { onChange(); if (transfer === "move" && projectId !== t.project_id) onClose(); else reload(); }} />
       )}
     </Drawer>
   );

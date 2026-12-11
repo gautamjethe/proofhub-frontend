@@ -1,4 +1,5 @@
 "use client";
+import { useAuth } from "@/components/providers/AuthProvider";
 import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Diamond, Plus } from "lucide-react";
@@ -21,6 +22,7 @@ const shiftMonth = (m: string, n: number) => { const d = new Date(`${m}T00:00:00
 
 export default function ProjectCalendarPage() {
   const { project } = useProject();
+  const { can } = useAuth();
   const me = useUser();
   const toast = useToast();
   const { openTask, version } = useUI();
@@ -40,7 +42,7 @@ export default function ProjectCalendarPage() {
     else if (it.kind === "event") setEventModal({ event: it.item });
     else if (project.can_manage) setMsModal({ milestone: it.item });
   };
-  const onDay = (d: string) => (project.can_manage ? setAddOn(d) : setEventModal({ date: d }));
+  const onDay = (d: string) => (project.can_manage ? setAddOn(d) : can("events.create") ? setEventModal({ date: d }) : undefined);
   const toggleMs = async (m: Milestone) => {
     ms.setData((x) => x && { milestones: x.milestones.map((y) => (y.id === m.id ? { ...y, completed: !m.completed } : y)) });
     try { await api.patch(`/milestones/${m.id}`, { completed: !m.completed }); feed.reload(); } catch (e) { toast.error(e); ms.reload(); }
@@ -62,7 +64,7 @@ export default function ProjectCalendarPage() {
             <span className="flex items-center gap-1 max-lg:hidden"><span className="size-2 rotate-45 bg-amber-500" />Milestone</span>
             <span className="flex items-center gap-1 max-lg:hidden"><span className="h-2 w-3 rounded-sm bg-primary-soft ring-1 ring-primary/30" />Event</span>
             <span className="flex items-center gap-1 max-lg:hidden"><span className="size-1.5 rounded-full bg-muted" />Task due</span>
-            <Button size="sm" onClick={() => setEventModal({ date: t0 })} aria-label="New event"><Plus className="size-3.5" /><span className="max-sm:hidden">Event</span></Button>
+            {can("events.create") && <Button size="sm" onClick={() => setEventModal({ date: t0 })} aria-label="New event"><Plus className="size-3.5" /><span className="max-sm:hidden">Event</span></Button>}
             {project.can_manage && <Button size="sm" variant="outline" onClick={() => setMsModal({ date: t0 })} aria-label="New milestone"><Diamond className="size-3.5" /><span className="max-sm:hidden">Milestone</span></Button>}
           </div>
         </div>

@@ -2,7 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, setUnauthorizedHandler } from "@/lib/api";
-import type { SessionUser } from "@/lib/types";
+import type { PermissionKey, SessionUser } from "@/lib/types";
 
 interface AuthCtx {
   user: SessionUser | null;
@@ -14,6 +14,10 @@ interface AuthCtx {
   isAdmin: boolean;
   /** Owner or company admin */
   canManage: boolean;
+  /** Client or guest */
+  isExternal: boolean;
+  /** Does the signed-in user hold this permission? (owners and admins hold all) */
+  can: (perm: PermissionKey) => boolean;
 }
 
 const Ctx = createContext<AuthCtx | null>(null);
@@ -58,6 +62,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isOwner: user?.role === "owner",
         isAdmin: user?.role === "admin",
         canManage: user?.role === "owner" || user?.role === "admin",
+        isExternal: !!user?.is_external,
+        can: (perm: PermissionKey) => !!user && (user.role === "owner" || user.role === "admin" || (user.permissions || []).includes(perm)),
       }}
     >
       {children}

@@ -95,7 +95,7 @@ export function CountBadge({ n, className }: { n: number; className?: string }) 
   return <span className={clsx("inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-white", className)}>{n > 999 ? "999+" : n}</span>;
 }
 
-export function Field({ label, error, children, hint }: { label: string; error?: string; children: React.ReactNode; hint?: React.ReactNode }) {
+export function Field({ label, error, children, hint }: { label: React.ReactNode; error?: string; children: React.ReactNode; hint?: React.ReactNode }) {
   return (
     <label className="block">
       <span className="label">{label}</span>

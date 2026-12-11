@@ -60,6 +60,12 @@ export function relTime(iso: string | null | undefined) {
   return `${Math.floor(s / (86400 * 365))}y`;
 }
 
+/** "just now" or "3h ago". */
+export function agoText(iso: string | null | undefined) {
+  const r = relTime(iso);
+  return r === "now" ? "just now" : `${r} ago`;
+}
+
 export function timeOfDay(iso: string) {
   return new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
@@ -93,7 +99,7 @@ export const BILLING_LABEL: Record<string, string> = {
   none: "None", billable: "Billable", non_billable: "Non-billable", billed: "Billed",
 };
 
-export const ROLE_LABEL: Record<string, string> = { owner: "Platform Owner", admin: "Company Admin", user: "Member" };
+export const ROLE_LABEL: Record<string, string> = { owner: "Platform Owner", admin: "Company Admin", user: "Member", client: "Client", guest: "Guest" };
 
 export function isOverdue(due: string | null, completed?: boolean) {
   return !!due && !completed && due < todayISO();

@@ -8,6 +8,8 @@ export function middleware(req: NextRequest) {
   if (pathname === "/") {
     return hasSession ? NextResponse.redirect(new URL("/me", req.url)) : NextResponse.next();
   }
+  // Public request forms (shared links) need no account.
+  if (pathname.startsWith("/f/")) return NextResponse.next();
   if (pathname === "/login") {
     return hasSession ? NextResponse.redirect(new URL("/me", req.url)) : NextResponse.next();
   }

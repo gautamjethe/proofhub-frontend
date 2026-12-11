@@ -1,4 +1,5 @@
 "use client";
+import { useAuth } from "@/components/providers/AuthProvider";
 import clsx from "clsx";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Clock, Download, FileSpreadsheet, EllipsisVertical, Pencil, Plus, Trash2 } from "lucide-react";
@@ -32,6 +33,7 @@ const BILLING_STYLE: Record<string, string> = {
 
 export default function ProjectTimePage() {
   const { project } = useProject();
+  const { can } = useAuth();
   const user = useUser();
   const toast = useToast();
   const { openAddTime, version } = useUI();
@@ -93,7 +95,7 @@ export default function ProjectTimePage() {
             <input type="date" className="input h-7 w-36 max-md:w-[calc(50%-1rem)]" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} aria-label="To" />
             <IconButton label="Export CSV" onClick={exportCsv}><Download className="size-4" /></IconButton>
             <a href={`/api/projects/${project.id}/time/export.xlsx${qs(filters)}`} className="inline-flex size-7 items-center justify-center rounded-md text-muted transition hover:bg-surface-3 hover:text-text" aria-label="Export Excel" title="Export Excel"><FileSpreadsheet className="size-4" /></a>
-            <Button size="sm" className="max-md:ml-auto" onClick={() => openAddTime({ projectId: project.id, onSaved: reload })}><Plus className="size-3.5" />Add time</Button>
+            {can("time.log") && <Button size="sm" className="max-md:ml-auto" onClick={() => openAddTime({ projectId: project.id, onSaved: reload })}><Plus className="size-3.5" />Add time</Button>}
           </div>
         </div>
 
@@ -108,7 +110,7 @@ export default function ProjectTimePage() {
 
         <div className="min-h-0 flex-1 overflow-auto max-md:flex-none max-md:overflow-visible">
           {error ? <ErrorState error={error} onRetry={reload} /> : loading && !data ? <PageLoader /> : !groups.length ? (
-            <EmptyState icon={<Clock />} title="No time logged" body="Log time against this project to see it here." action={<Button onClick={() => openAddTime({ projectId: project.id, onSaved: reload })}><Plus className="size-4" />Add time</Button>} />
+            <EmptyState icon={<Clock />} title="No time logged" body="Log time against this project to see it here." action={can("time.log") ? <Button onClick={() => openAddTime({ projectId: project.id, onSaved: reload })}><Plus className="size-4" />Add time</Button> : undefined} />
           ) : (
             <table className="w-full min-w-[900px] border-collapse max-md:min-w-0">
               <thead className="sticky top-0 z-10 bg-surface">

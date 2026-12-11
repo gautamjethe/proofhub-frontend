@@ -109,14 +109,17 @@ export default function MePage() {
 
 /* ---------------- Announcements ---------------- */
 function AnnouncementsWidget() {
-  const { canManage, isOwner } = useAuth();
+  const { isOwner, isExternal, can } = useAuth();
+  const canManage = can("announcements.post");
   const toast = useToast();
   const params = useSearchParams();
-  const { data, reload } = useApi<{ announcements: Announcement[] }>(isOwner ? null : "/announcements");
+  const { data, reload } = useApi<{ announcements: Announcement[] }>(isOwner || isExternal ? null : "/announcements");
   const [composer, setComposer] = useState(params.get("announce") === "1" && canManage);
   const [form, setForm] = useState({ title: "", body: "" });
   const [saving, setSaving] = useState(false);
   useSocketEvent("announcement:new", () => reload());
+  // Announcements are for the team; clients and guests don't get them.
+  if (isExternal) return null;
 
   const post = async (e: React.FormEvent) => {
     e.preventDefault();

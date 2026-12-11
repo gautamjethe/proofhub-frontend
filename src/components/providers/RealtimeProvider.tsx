@@ -7,12 +7,14 @@ import { useAuth } from "./AuthProvider";
 const Ctx = createContext<{ socket: Socket | null; online: Set<string>; presenceReady: boolean }>({ socket: null, online: new Set(), presenceReady: false });
 
 export function RealtimeProvider({ children }: { children: React.ReactNode }) {
-  const { user, logout } = useAuth();
+  const { user, logout, refresh } = useAuth();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [online, setOnline] = useState<Set<string>>(new Set());
   const [presenceReady, setPresenceReady] = useState(false);
   const logoutRef = useRef(logout);
   logoutRef.current = logout;
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
 
   useEffect(() => {
     if (!user) return;
@@ -41,6 +43,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       });
     });
     s.on("session:revoked", () => logoutRef.current());
+    // An admin changed this person's role: reload their permissions.
+    s.on("auth:changed", () => refreshRef.current());
     setSocket(s);
     return () => { s.disconnect(); setSocket(null); setPresenceReady(false); };
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps

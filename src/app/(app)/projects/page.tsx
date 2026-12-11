@@ -3,7 +3,7 @@ import clsx from "clsx";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
-import { Archive, ArchiveRestore, ChevronDown, ChevronRight, Filter, Folder, Plus, Search, Star, Trash2, X } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, FileUp, Filter, Folder, LayoutTemplate, Plus, Search, Star, Trash2, X } from "lucide-react";
 import { api, qs } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { shortDate, STATUS_LABEL } from "@/lib/format";
@@ -15,13 +15,15 @@ import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { MenuItem, Popover } from "@/components/ui/Popover";
 import { EmptyState, ErrorState, PageLoader, RecencyTag, StatusBadge } from "@/components/ui/misc";
 import ProjectFormModal from "@/components/projects/ProjectFormModal";
+import { ImportModal } from "@/components/ImportModal";
 import type { Company, ProjectListItem, UserLite } from "@/lib/types";
 
 const VIEWS = { all: "All projects", assigned: "Assigned to me", starred: "Starred projects", archived: "Archived projects" } as const;
 type View = keyof typeof VIEWS;
 
 export default function ProjectsPage() {
-  const { canManage, isOwner } = useAuth();
+  const { canManage, isOwner, can, isExternal } = useAuth();
+  const canCreate = can("projects.create");
   const toast = useToast();
   const router = useRouter();
   const [view, setView] = useState<View>(canManage ? "all" : "assigned");
@@ -32,6 +34,7 @@ export default function ProjectsPage() {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [roster, setRoster] = useState<ProjectListItem | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -113,7 +116,9 @@ export default function ProjectsPage() {
               </select></div>
             {!!activeFilters && <button className="text-xs text-primary hover:underline" onClick={() => setFilters({ status: "", category: "", company_id: "", manager_id: "" })}>Clear filters</button>}
           </Popover>
-          {canManage && <Button size="sm" onClick={() => setCreating(true)} aria-label="New project"><Plus className="size-3.5" /><span className="max-sm:hidden">New project</span></Button>}
+          {!isExternal && <Link href="/templates" className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-surface-3" aria-label="Templates"><LayoutTemplate className="size-3.5" /><span className="max-lg:hidden">Templates</span></Link>}
+          {canCreate && <Button size="sm" variant="outline" onClick={() => setImporting(true)} aria-label="Import projects from CSV"><FileUp className="size-3.5" /><span className="max-lg:hidden">Import</span></Button>}
+          {canCreate && <Button size="sm" onClick={() => setCreating(true)} aria-label="New project"><Plus className="size-3.5" /><span className="max-sm:hidden">New project</span></Button>}
         </div>
       </header>
 
@@ -136,8 +141,8 @@ export default function ProjectsPage() {
       <div className="min-h-0 flex-1 overflow-auto">
         {error ? <ErrorState error={error} onRetry={reload} /> : loading && !data ? <PageLoader /> : !projects.length ? (
           <EmptyState icon={<Folder />} title={q || activeFilters ? "No projects match" : view === "assigned" ? "You're not assigned to any projects yet" : "No projects here"}
-            body={canManage && view === "all" && !q ? "Create a project and assign your team to get started." : undefined}
-            action={canManage && view === "all" && !q && <Button onClick={() => setCreating(true)}><Plus className="size-4" />New project</Button>} />
+            body={canCreate && view === "all" && !q ? "Create a project and assign your team to get started." : undefined}
+            action={canCreate && view === "all" && !q && <Button onClick={() => setCreating(true)}><Plus className="size-4" />New project</Button>} />
         ) : (
           <table className="w-full min-w-[900px] border-collapse max-md:min-w-0">
             <thead className="sticky top-0 z-10 bg-surface">
@@ -165,6 +170,18 @@ export default function ProjectsPage() {
         )}
       </div>
 
+      {importing && (
+        <ImportModal title="Import projects from CSV" endpoint="/projects/import"
+          columns={["Title", "Description", "Category", "Start date", "End date", "Status", "Manager", "Members", "Estimated hours", "Tasklists", ...(isOwner ? ["Company"] : [])]}
+          sample={["Website redesign", "New marketing site", "End to End", "2026-01-05", "2026-03-31", "Active", "manager@example.com", "a@example.com; b@example.com", "240", "Design; Build; QA", ...(isOwner ? ["Northwind"] : [])]}
+          help={<>
+            Only <b>Title</b> is required. Manager and Members are emails or full names of people in the company (members separated by semicolons).
+            Status is Active, On hold, Under review or Closed. <b>Tasklists</b> (separated by semicolons) are created in each project; without it a “To-Do” list is added.
+            {isOwner && <> As the platform owner, add a <b>Company</b> column with the company&apos;s name.</>} Import tasks into a project from its Tasks page.
+          </>}
+          describe={(r) => [r.company, r.category, r.start_date && `${r.start_date} → ${r.end_date || "…"}`, r.members ? `${r.members} member${r.members === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ")}
+          onClose={() => setImporting(false)} onImported={() => reload()} />
+      )}
       {creating && <ProjectFormModal onClose={() => setCreating(false)} onSaved={(p) => { setCreating(false); router.push(`/projects/${p.id}/tasks`); }} />}
       {roster && (
         <Modal title={`${roster.title} · Team (${roster.members.length})`} onClose={() => setRoster(null)} width="max-w-sm">
@@ -180,7 +197,7 @@ export default function ProjectsPage() {
         </Modal>
       )}
       {confirmDelete && (
-        <ConfirmDialog title={`Delete ${selected.length} project${selected.length > 1 ? "s" : ""}?`} body="All tasks, time logs and activity in these projects will be permanently deleted. Archive instead if you may need them later."
+        <ConfirmDialog title={`Delete ${selected.length} project${selected.length > 1 ? "s" : ""}?`} body="The projects and everything in them move to the trash, where admins can restore them for 30 days. Archive instead if you just want them out of the way."
           onClose={() => setConfirmDelete(false)} onConfirm={() => bulk("delete")} />
       )}
     </div>

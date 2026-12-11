@@ -13,6 +13,7 @@ import { useUI } from "@/components/providers/UIProvider";
 import { AvatarStack } from "@/components/ui/Avatar";
 import { EmptyState, ErrorState, PageLoader, ProgressBar, StageBadge, Tabs } from "@/components/ui/misc";
 import type { Company, Task, UserRow } from "@/lib/types";
+import { ViewsMenu } from "@/components/views/SavedViews";
 
 function Everything() {
   const params = useSearchParams();
@@ -33,6 +34,18 @@ function Everything() {
   const companies = useApi<{ companies: Company[] }>(isOwner ? "/companies" : null);
   useEffect(() => { if (version) reload(); }, [version]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  type EverythingFilters = { mine: boolean; status: typeof status; due: string; assignee: string; q: string; company_id: string };
+  const current: EverythingFilters = { mine, status, due, assignee, q, company_id: companyId };
+  const defaults: EverythingFilters = { mine: params.get("mine") === "1" || !canManage, status: "open", due: "", assignee: "", q: "", company_id: "" };
+  const applyView = (f: EverythingFilters) => {
+    setMine(canManage ? !!f.mine : true);
+    setStatus(f.status || "open");
+    setDue(f.due || "");
+    setAssignee(canManage ? f.assignee || "" : "");
+    setQ(f.q || "");
+    if (isOwner) setCompanyId(f.company_id || "");
+  };
+
   const groups = useMemo(() => {
     const g: Record<string, { title: string; color: string | null; id: string; tasks: Task[] }> = {};
     for (const t of data?.tasks || []) (g[t.project_id] ||= { title: t.project_title, color: t.project_color, id: t.project_id, tasks: [] }).tasks.push(t);
@@ -51,6 +64,7 @@ function Everything() {
         <h1 className="font-semibold">{mine ? "My tasks" : "Everything"}</h1>
         {canManage && <Tabs value={mine ? "mine" : "all"} onChange={(v) => setMine(v === "mine")} tabs={[{ value: "all", label: "All tasks" }, { value: "mine", label: "Assigned to me" }]} />}
         <div className="ml-auto flex items-center gap-2 max-md:no-scrollbar max-md:ml-0 max-md:w-full max-md:overflow-x-auto [&>*]:shrink-0">
+          <ViewsMenu page="everything" current={current} defaults={defaults} onApply={applyView} storageKey="wh-view-everything" />
           <div className="relative"><Search className="absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-subtle" /><input className="input h-7 w-48 pl-7 max-md:w-40" placeholder="Search tasks…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
           {isOwner && (
             <select className="input h-7 w-40" value={companyId} onChange={(e) => { setCompanyId(e.target.value); setAssignee(""); }} aria-label="Company">

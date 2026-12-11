@@ -3,7 +3,7 @@ import clsx from "clsx";
 import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { CalendarDays, ChartColumn, ChevronDown, Clock, FolderOpen, GanttChart, LayoutDashboard, ListChecks, MessageSquareText, MoreHorizontal, NotebookPen, Pencil, Plus, Settings2, Star, Trash2 } from "lucide-react";
+import { CalendarDays, ChartColumn, ChevronDown, ClipboardList, Clock, Copy, Eye, FolderOpen, GanttChart, LayoutDashboard, LayoutTemplate, ListChecks, Mail, MessageSquareText, MoreHorizontal, NotebookPen, Pencil, Plus, RefreshCw, Settings2, Star, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { useIsMobile } from "@/lib/useIsMobile";
@@ -17,9 +17,11 @@ import { ErrorState, PageLoader } from "@/components/ui/misc";
 import { ConfirmDialog, Modal } from "@/components/ui/Modal";
 import { MenuItem, Popover } from "@/components/ui/Popover";
 import { Button, IconButton } from "@/components/ui/Button";
-import type { ProjectDetail, Stage, Tasklist } from "@/lib/types";
+import type { CustomField, ProjectDetail, Stage, Tasklist } from "@/lib/types";
+import { useUndoDelete } from "@/components/trash/undo";
+import { SaveTemplateModal } from "@/components/templates/Templates";
 
-type Resp = { project: ProjectDetail; stages: Stage[]; tasklists: Tasklist[] };
+type Resp = { project: ProjectDetail; stages: Stage[]; tasklists: Tasklist[]; custom_fields: CustomField[] };
 
 function ProjectLayoutInner({ children }: { children: React.ReactNode }) {
   const { id } = useParams<{ id: string }>();
@@ -50,13 +52,16 @@ function ProjectNav({ data, reload, onStar }: { data: Resp; reload: () => Promis
   const params = useSearchParams();
   const router = useRouter();
   const toast = useToast();
-  const { canManage } = useAuth();
+  const undo = useUndoDelete();
+  const { canManage, can } = useAuth();
   const projects = useApi<{ projects: { id: string; title: string; color: string | null }[] }>("/projects?view=all");
   const [editing, setEditing] = useState(false);
   const [stagesOpen, setStagesOpen] = useState(false);
   const [newList, setNewList] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Tasklist | null>(null);
   const [deleting, setDeleting] = useState<Tasklist | null>(null);
+  const [emailIn, setEmailIn] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
   const base = `/projects/${project.id}`;
   const mobile = useIsMobile();
   const activeList = params.get("list");
@@ -81,7 +86,11 @@ function ProjectNav({ data, reload, onStar }: { data: Resp; reload: () => Promis
   };
   const doDelete = async () => {
     if (!deleting) return;
-    try { await api.del(`/projects/tasklists/${deleting.id}`); setDeleting(null); reload(); router.push(`${base}/tasks`); } catch (e) { toast.error(e); }
+    try {
+      const r = await api.del<{ trash_id?: string }>(`/projects/tasklists/${deleting.id}`);
+      undo(`Tasklist "${deleting.name}"`, r.trash_id, reload);
+      setDeleting(null); reload(); router.push(`${base}/tasks`);
+    } catch (e) { toast.error(e); }
   };
 
   const link = (href: string, icon: React.ReactNode, label: string) => {
@@ -96,6 +105,7 @@ function ProjectNav({ data, reload, onStar }: { data: Resp; reload: () => Promis
   const tabs: [string, React.ReactNode, string][] = [
     [`${base}/tasks`, <ListChecks key="t" />, "Tasks"], [`${base}/discussions`, <MessageSquareText key="d" />, "Discussions"], [`${base}/gantt`, <GanttChart key="g" />, "Gantt"],
     [`${base}/calendar`, <CalendarDays key="c" />, "Calendar"], [`${base}/notes`, <NotebookPen key="n" />, "Notes"], [`${base}/files`, <FolderOpen key="f" />, "Files"],
+    [`${base}/proofs`, <Eye key="pr" />, "Proofing"], [`${base}/forms`, <ClipboardList key="fo" />, "Forms"],
     [`${base}/time`, <Clock key="ti" />, "Time"], [`${base}/overview`, <LayoutDashboard key="o" />, "Overview"], [`${base}/report`, <ChartColumn key="r" />, "Report"],
   ];
   const switcher = (cls: string) => (
@@ -123,8 +133,14 @@ function ProjectNav({ data, reload, onStar }: { data: Resp; reload: () => Promis
       menu={project.can_manage ? (close) => (<>
         <MenuItem icon={<Pencil />} onClick={() => { close(); setEditing(true); }}>Edit project & team</MenuItem>
         <MenuItem icon={<Settings2 />} onClick={() => { close(); setStagesOpen(true); }}>Workflow stages</MenuItem>
+        <MenuItem icon={<LayoutTemplate />} onClick={() => { close(); setSavingTemplate(true); }}>Save as template…</MenuItem>
         <MenuItem icon={<Plus />} onClick={() => { close(); setNewList(""); }}>New tasklist</MenuItem>
-      </>) : null} />
+        {can("tasks.create") && <MenuItem icon={<Mail />} onClick={() => { close(); setEmailIn(true); }}>Email tasks in</MenuItem>}
+        <MenuItem icon={<Trash2 />} onClick={() => { close(); router.push(`/trash?project=${project.id}`); }}>Trash</MenuItem>
+      </>) : (close) => (<>
+        {can("tasks.create") && <MenuItem icon={<Mail />} onClick={() => { close(); setEmailIn(true); }}>Email tasks in</MenuItem>}
+        <MenuItem icon={<Trash2 />} onClick={() => { close(); router.push(`/trash?project=${project.id}`); }}>Trash</MenuItem>
+      </>)} />
     <aside className="hidden w-56 shrink-0 flex-col border-r border-border bg-surface-2 md:flex">
       <div className="flex items-center gap-1 px-2 pb-2 pt-3">
         {starBtn}
@@ -172,16 +188,23 @@ function ProjectNav({ data, reload, onStar }: { data: Resp; reload: () => Promis
         {link(`${base}/calendar`, <CalendarDays />, "Calendar")}
         {link(`${base}/notes`, <NotebookPen />, "Notes")}
         {link(`${base}/files`, <FolderOpen />, "Files")}
+        {link(`${base}/proofs`, <Eye />, "Proofing")}
+        {link(`${base}/forms`, <ClipboardList />, "Forms")}
         {link(`${base}/time`, <Clock />, "Time")}
         <div className="my-2 h-px bg-border" />
         {link(`${base}/overview`, <LayoutDashboard />, "Overview")}
         {link(`${base}/report`, <ChartColumn />, "Report")}
       </nav>
 
+      <div className="space-y-0.5 border-t border-border p-2">
+        {can("tasks.create") && <button onClick={() => setEmailIn(true)} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[13px] text-muted hover:bg-surface-3 hover:text-text"><Mail className="size-4" />Email tasks in</button>}
+        <Link href={`/trash?project=${project.id}`} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[13px] text-muted hover:bg-surface-3 hover:text-text"><Trash2 className="size-4" />Trash</Link>
+      </div>
       {project.can_manage && (
         <div className="space-y-0.5 border-t border-border p-2">
           <button onClick={() => setEditing(true)} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[13px] text-muted hover:bg-surface-3 hover:text-text"><Pencil className="size-4" />Edit project & team</button>
           <button onClick={() => setStagesOpen(true)} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[13px] text-muted hover:bg-surface-3 hover:text-text"><Settings2 className="size-4" />Workflow stages</button>
+          <button onClick={() => setSavingTemplate(true)} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[13px] text-muted hover:bg-surface-3 hover:text-text"><LayoutTemplate className="size-4" />Save as template…</button>
         </div>
       )}
 
@@ -189,8 +212,10 @@ function ProjectNav({ data, reload, onStar }: { data: Resp; reload: () => Promis
       {mobile && newList !== null && <MobileNewList value={newList} onChange={setNewList} onSubmit={createList} />}
       {editing && <ProjectFormModal project={project} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); }} />}
       {stagesOpen && <StagesModal projectId={project.id} stages={data.stages} onClose={() => setStagesOpen(false)} onChanged={reload} />}
+      {emailIn && <EmailInModal projectId={project.id} onClose={() => setEmailIn(false)} />}
+      {savingTemplate && <SaveTemplateModal kind="project" sourceId={project.id} defaultName={project.title} onClose={() => setSavingTemplate(false)} />}
       {renaming && <RenameModal initial={renaming.name} onClose={() => setRenaming(null)} onSave={doRename} />}
-      {deleting && <ConfirmDialog title={`Delete "${deleting.name}"?`} body="All tasks in this tasklist will be deleted, along with their links to time entries." onClose={() => setDeleting(null)} onConfirm={doDelete} />}
+      {deleting && <ConfirmDialog title={`Delete "${deleting.name}"?`} body="The tasklist and all its tasks move to the trash. You can restore them for 30 days." onClose={() => setDeleting(null)} onConfirm={doDelete} />}
     </>
   );
 }
@@ -251,6 +276,44 @@ function RenameModal({ initial, onClose, onSave }: { initial: string; onClose: (
     <Modal title="Rename tasklist" onClose={onClose} width="max-w-sm"
       footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={() => v.trim() && onSave(v.trim())}>Save</Button></>}>
       <input autoFocus className="input" value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && v.trim() && onSave(v.trim())} />
+    </Modal>
+  );
+}
+
+/** The project's email-in address: mail sent there becomes a task. */
+function EmailInModal({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+  const toast = useToast();
+  const q = useApi<{ enabled: boolean; address: string | null; can_rotate: boolean }>(`/projects/${projectId}/email-in`);
+  const copy = async () => {
+    if (!q.data?.address) return;
+    try { await navigator.clipboard.writeText(q.data.address); toast.success("Address copied"); } catch { toast.error(new Error("Could not copy. Select the address instead.")); }
+  };
+  const rotate = async () => {
+    if (!window.confirm("Make a new address? Mail to the current address will stop creating tasks.")) return;
+    try { const r = await api.post<{ address: string }>(`/projects/${projectId}/email-in/rotate`); q.setData((d) => d && { ...d, address: r.address }); toast.success("New address created"); }
+    catch (e) { toast.error(e); }
+  };
+  return (
+    <Modal title="Email tasks in" onClose={onClose} width="max-w-lg">
+      {!q.data ? <PageLoader /> : !q.data.enabled ? (
+        <p className="text-[13px] text-muted">Email-in isn’t set up on this server yet. An administrator needs to connect an inbound email provider (see the README, “Email-in”).</p>
+      ) : (
+        <div className="space-y-4 text-[13px]">
+          <div>
+            <span className="label">This project’s address</span>
+            <div className="flex items-center gap-1 rounded-md border border-border bg-surface-2 py-1 pl-3 pr-1">
+              <span className="min-w-0 flex-1 select-all truncate font-mono text-[12.5px]">{q.data.address}</span>
+              <IconButton label="Copy address" onClick={copy}><Copy className="size-4" /></IconButton>
+              {q.data.can_rotate && <IconButton label="Make a new address" onClick={rotate}><RefreshCw className="size-4" /></IconButton>}
+            </div>
+          </div>
+          <ul className="list-disc space-y-1.5 pl-5 text-muted">
+            <li>Send or forward an email to this address to <b className="text-text">create a task</b>. The subject becomes the title, the message the description, and attachments are added to the task.</li>
+            <li><b className="text-text">Reply to notification emails</b> about discussions and tasks to post your reply as a comment, without opening Workhub.</li>
+            <li>Only email from the address of a Workhub account on this project is accepted.</li>
+          </ul>
+        </div>
+      )}
     </Modal>
   );
 }
